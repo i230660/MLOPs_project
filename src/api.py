@@ -20,7 +20,7 @@ HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
 
 def database_ready(path: Path) -> bool:
     try:
-        with closing(sqlite3.connect(path, timeout=1)) as connection:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=1)) as connection:
             connection.execute("PRAGMA schema_version").fetchone()
         return True
     except sqlite3.Error:

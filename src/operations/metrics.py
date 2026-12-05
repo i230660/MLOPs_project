@@ -1,6 +1,7 @@
 """Process metrics and bounded-cardinality hooks for the replay agent."""
 
 import json
+import math
 from hashlib import file_digest
 from pathlib import Path
 
@@ -63,6 +64,10 @@ def record_drift(feature_psi: dict[str, float], brier: float | None, detected: b
     """Supply PSI on eligible samples and Brier on matured outcomes only."""
     if feature_psi.keys() - set(FEATURES):
         raise ValueError("Unknown monitored feature")
+    if any(not math.isfinite(value) or value < 0 for value in feature_psi.values()):
+        raise ValueError("PSI values must be finite and nonnegative")
+    if brier is not None and not 0 <= brier <= 1:
+        raise ValueError("Brier score must be in [0, 1]")
     for feature in FEATURES:
         PSI.labels(feature).set(feature_psi.get(feature, float("nan")))
     BRIER.set(float("nan") if brier is None else brier)
