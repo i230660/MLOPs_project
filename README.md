@@ -27,6 +27,35 @@ Every step is recorded as evidence. The stack runs with one command:
 
 ---
 
+## Live deployment (AWS)
+
+The full stack runs on AWS EC2 (Sydney, `ap-southeast-2`) from **5 December 2026 for one
+week**. It does not depend on the student's laptop. Every link is public HTTPS and opens
+from any browser.
+
+| What | URL |
+|---|---|
+| **Replay console**: enter a dataset or market API URL in the popup to run the agent | https://3.24.154.183.sslip.io |
+| API documentation (try every endpoint) | https://3.24.154.183.sslip.io/docs |
+| Agent status / latest prediction / performance | [/agent/status](https://3.24.154.183.sslip.io/agent/status) · [/prediction/latest](https://3.24.154.183.sslip.io/prediction/latest) (404 until the first run) · [/performance](https://3.24.154.183.sslip.io/performance) |
+| Serving model and readiness | [/model](https://3.24.154.183.sslip.io/model) · [/ready](https://3.24.154.183.sslip.io/ready) |
+| Grafana: NVDA Operations dashboard (no login needed to view) | https://grafana.3.24.154.183.sslip.io/d/nvda-operations |
+| MLflow: experiment `nvda-direction` | https://mlflow.3.24.154.183.sslip.io |
+| Prometheus: targets, rules, alerts | https://prometheus.3.24.154.183.sslip.io/targets · [/rules](https://prometheus.3.24.154.183.sslip.io/rules) · [/alerts](https://prometheus.3.24.154.183.sslip.io/alerts) |
+| Alertmanager | https://alertmanager.3.24.154.183.sslip.io |
+
+Notes for the evaluator:
+- **The console accepts one run per API start.** After a run, a second URL is refused
+  with HTTP 409, so results from different datasets never mix in one session. Results
+  stay on the page after the run finishes.
+- `sslip.io` is a public DNS service that maps `3.24.154.183.sslip.io` to the server's
+  fixed IP. No custom domain is involved.
+- The deployment is `make cloud-up`: `compose.yaml` plus
+  [deploy/compose.cloud.yaml](deploy/compose.cloud.yaml), with Caddy terminating HTTPS.
+  Every service restarts automatically.
+
+---
+
 ## 1. Quick start
 
 Requirements: Docker with Compose 2.24 or newer. The development CSV must be in

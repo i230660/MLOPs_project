@@ -22,6 +22,9 @@ data.
 Bad history is therefore handled row by row. One corrupted bar from months earlier costs
 a few rows of monitoring data. It does not stop forecasting.
 
+Malformed data is a data-quality problem, not evidence of drift. Quarantined rows are
+excluded from PSI windows, so a burst of bad records cannot trigger a drift retrain.
+
 ## 2. Features and model
 
 The features are causal, scale-free transforms of past bars: `ret_1d`, `ret_5d`,
@@ -38,86 +41,126 @@ The model is a Random Forest (300 trees, depth 3, at least 30 samples per leaf,
 chronological walk-forward validation (`src/ml/training.py`). `n_jobs=1` keeps the
 predicted probabilities bit-for-bit reproducible.
 
+**The first serving model has almost no edge, and that is stated plainly.** It was
+trained on the full development data (`make train`, MLflow run
+`c8ec633d4f7c49a1b4d3df2d9a39e013`). On its untouched 100-row holdout
+(sessions 2017-09-14 to 2018-02-06) it scored:
+- accuracy 0.54
+- Brier 0.247, against 0.248 for always forecasting the base rate
+- ROC-AUC 0.48
+
+Daily direction is close to unpredictable from price history alone. The service
+therefore treats "no better than the base rate" as normal rather than as drift
+(section 4).
+
 ## 3. Feature drift: PSI
 
 - **Setup.** There are 5 quantile bins. Their edges are frozen from the incumbent's
   750-row training reference. Counts get additive smoothing of 0.5, so an empty bin
   gives a large but finite PSI. The statistic is the **maximum PSI over the ten
-  features**, measured on the latest 250 complete rows.
-- **Why not the usual 0.1 / 0.25 rules of thumb.** Those assume large samples. With
-  5 bins, 250 rows and ten features, the maximum PSI is often above 0.25 when nothing
-  has changed at all. The thresholds below are therefore calibrated against what PSI
-  looks like without drift.
+  features**, measured on the latest 250 complete rows. Each bin then holds about 50
+  rows, so the per-bin shares are stable.
+- **Why not the usual 0.1 / 0.2 / 0.3 rules of thumb.** Those assume large samples and
+  a single feature. With 5 bins, 250 rows and the maximum over ten features, PSI is
+  often above 0.3 even when nothing has changed. The null median is 0.22. The
+  thresholds are therefore calibrated against what PSI looks like without drift.
 - **How.** `python -m src.ml.calibration dataset/all_stocks_5yr.csv --before 2017-01-01`
-  bootstraps both the reference and a 300-day run of daily monitoring windows from the
-  same 2013–2016 feature rows. It uses 20-row blocks, which keep the autocorrelation of
-  rolling features, 2,000 simulated runs and seed 0. Any PSI produced this way is pure
-  sampling noise. The thresholds are percentiles of that null distribution:
+  simulates "nothing has changed". It draws both the reference window and a 300-day run
+  of daily monitoring windows from the same 2013–2016 feature rows, using a
+  moving-block bootstrap with 2,000 simulated runs and seed 0. Any PSI produced this
+  way is pure sampling noise, and the thresholds are percentiles of it.
+- **Block length is not a free parameter.** Rolling features are autocorrelated:
+  `vol_20` still has autocorrelation 0.20 at lag 60. Blocks that are too short
+  understate the noise and make the thresholds too tight. The block length is the
+  Politis–White automatic length (2004; Patton–Politis–White 2009) of the most
+  persistent feature. That feature is `vol_20` at 42.1 rows, so blocks are 43 rows. The
+  per-feature lengths range from 1.0 (`close_pos`, `gap`) to 42.1, and the calibration
+  output reports them all.
 
 | Level | Value | Null percentile | Share of drift-free 300-day runs that ever reach it | Action |
 |---|---|---|---|---|
-| warning | 0.532 | p95 | 25.2% | recorded and reported only |
-| retrain | 0.862 | p99 | 7.0% | `PSI_RETRAIN`: queue retraining, keep forecasting |
-| severe | 1.262 | p99.9 | 1.25% | `PSI_SEVERE`: abstain with `DRIFT_UNSAFE` and retrain |
+| warning | 0.731 | p95 | 22.4% | recorded and reported only |
+| retrain | **1.165** | p99 | 6.7% | `PSI_RETRAIN`: queue retraining, keep forecasting |
+| severe | **1.537** | p99.9 | 1.1% | `PSI_SEVERE`: abstain with `DRIFT_UNSAFE` and retrain |
 
-The null median is 0.183.
+**What these rates mean.** Over a long replay with no drift at all, a false PSI retrain
+happens in about 7% of runs. Its cost is small, because the promotion gate (section 6)
+keeps the incumbent unless the candidate is actually better. A false abstention happens
+in about 1% of runs. It is reserved for the far tail because an abstention scores Brier
+loss 1 in the replay evaluation, much worse than any forecast.
 
-Over a long replay with no drift at all, retraining from PSI is triggered about 7% of
-the time, and the agent abstains on drift about 1% of the time. The cost of a false
-retrain is small, because the promotion gate (section 6) keeps the incumbent unless
-the candidate is actually better. Abstaining has a coverage cost, so it is reserved
-for the far tail. The Prometheus PSI alerts use the same values: warning at 0.862 and
-critical at 1.262.
+**Stability.** Re-running the calibration with seeds 1 and 2 gives 0.700 / 1.149 / 1.545
+and 0.720 / 1.167 / 1.564. Monte Carlo error is therefore about ±2%, well below the gap
+between levels.
 
-**Sensitivity.** With 60-row blocks the same calibration gives 0.844 / 1.303 / 1.856
-(retrain-level false-trigger rate 5.0%). Longer blocks assume more persistence and
-produce wider noise bands. 20 rows was chosen because it equals the longest feature
-window (`vol_20`), and beyond that window the rows share no inputs. Using 60-row
-blocks would make the agent less sensitive. Both settings are reported here, and the
-choice was made before seeing replay data.
+**Sensitivity to the block rule.** With a fixed 20-row block the thresholds would be
+0.532 / 0.862 / 1.262, and with 60-row blocks 0.844 / 1.303 / 1.856. The automatic rule
+lands between them. It was chosen before any replay data was seen, and it removes this
+choice from the analyst.
 
-**Consecutive breaches.** Policy has `drift_consecutive = 2`, but the agent does not
-enforce it, and this is deliberate. The 250-row windows of consecutive days share 249
-rows, so a breach today is almost always a breach tomorrow. In the calibration, the
-false-trigger rate for two days in a row is the same as for one day: 6.95% vs 7.0%
-for retrain, and 1.25% vs 1.25% for severe. Requiring two breaches would delay the
-response by a day without removing any noise, so the field is unused.
+**No consecutive-breach rule.** Requiring two breaches in a row was evaluated and
+rejected. The 250-row windows of consecutive days share 249 rows, so a breach today is
+almost always a breach tomorrow. In the calibration, the false-trigger rate for two
+days in a row barely differs from one day:
+- 22.1% vs 22.4% at warning
+- 6.55% vs 6.7% at retrain
+- 1.1% vs 1.1% at severe
+
+Two breaches would only delay a real response by a day. The policy therefore has no such
+field, and repeated alerts are controlled by drift episodes (section 5) instead.
+
+The Prometheus PSI alerts use the same values: `NvdaPsiWarning` at 1.165 and
+`NvdaPsiCritical` at 1.537. Slack therefore only hears about conditions the agent acts on.
 
 ## 4. Performance drift: rolling Brier
 
-- **Measure.** The Brier score of the last 50 **matured** forecasts served by the
-  current model version. It needs at least 50 forecasts, so it stays silent early in
-  the replay. Forecasts from a previous model are not counted. A forecast counts only
-  once its next-session close is visible in the bar store; future data is never used.
-- **Scale.** A forecast that always says "up" with the base rate has a Brier score of
-  `p(1 − p)`. NVDA closed higher on 54.1% of development sessions (53.5% before 2017),
-  so that score is **0.248**. Small-edge daily-direction models score close to this
-  line.
+- **Measure.** The last 50 **matured** forecasts served by the current model version.
+  A forecast counts only once its next-session close is visible in the bar store, so
+  future data is never used. At least 50 are required, so the measure stays silent early
+  in a replay. Forecasts from a previous model are not counted.
+- **Scale.** Always forecasting the base rate `p` scores `p(1 − p)`. NVDA closed higher
+  on 54.1% of development sessions, which gives **0.248**, and the first serving model
+  scores 0.247 (section 2). An absolute "retrain at Brier ≥ 0.25" rule would sit right
+  on top of a normal small-edge model and fire on noise again and again. It was
+  therefore **replaced** by a test against the base rate.
+- **The baseline is the one used to grade the replay.** For each matured session, the
+  baseline forecast is the UP share of the latest 60 labels observable at that session,
+  clipped to [0.05, 0.95]. The test compares the model with this baseline **on the same
+  sessions**. Each session gives a paired difference:
+  `d = (p_model − y)² − (p_baseline − y)²`.
 
-| Rule | Value | Action | Reason |
+| Rule | Condition | Action | Reason |
 |---|---|---|---|
-| `BRIER_RETRAIN` | ≥ 0.25 | queue retraining | No better than a constant base-rate forecast: the model has no skill left on recent data. |
-| `BRIER_EXCESS` | > validation Brier + 0.05 | queue retraining | Measured against the model's own held-out score, so a model that was good and degrades is caught even while still under 0.25. |
-| `BRIER_SEVERE` | ≥ 0.30 | abstain with `DRIFT_UNSAFE` and retrain | Clearly worse than a coin flip at 0.5 (0.25). The probabilities are actively misleading. |
-| warning | 0.20 | reported only | Kept for the status field; the agent takes no action on it. |
+| `BRIER_SKILL` | mean(d) > 2.326 × sd(d) / √n (one-sided 1% test, n = 50) | queue retraining | The model is **significantly worse** than the causal base-rate forecast. This is exactly the loss that costs replay skill marks. A no-skill model that merely matches the baseline does not trigger it. |
+| `BRIER_EXCESS` | rolling Brier ≥ the model's own validation Brier + 0.05 | queue retraining | A model that was good and degrades is caught even while it still beats the baseline. |
+| `BRIER_SEVERE` | rolling Brier ≥ 0.30 | abstain with `DRIFT_UNSAFE` and retrain | Clearly worse than an uninformed 0.5 forecast (0.25). The probabilities are actively misleading. |
 
-**Known limitation.** 0.25 sits right at the base-rate score. A model with almost no
-edge will hover around it and can trigger `BRIER_RETRAIN` repeatedly on noise. This
-was accepted rather than tuned, for three reasons:
-- the retrain cooldown limits how often it can fire
-- the promotion gate stops a churn of equivalent models
-- `BRIER_EXCESS` is the model-specific test that matters
+**Why a paired test.** Pairing removes the variance the model and baseline share. Daily
+outcomes are close to independent (Politis–White block length 2.5 for `ret_1d`), so the
+paired standard error is appropriate. Two tests check the rule in both directions:
+- A forecast that is always 0.5 scores 0.25, the same as the baseline, and does not
+  trigger.
+- A forecast consistently 0.02 on the wrong side (Brier 0.2704) does trigger.
+- A confident model right only half the time scores worse on average (≈ 0.29) but is
+  not significant over 50 sessions, so it does not trigger.
 
-The Prometheus Brier alerts (warning 0.25, critical 0.30) have the same caveat.
+The Prometheus `NvdaDriftDetected` alert fires on the agent's own decision
+(`nvda_drift_detected == 1`). `NvdaBrierCritical` matches `BRIER_SEVERE` at 0.30.
 
-## 5. Retraining
+## 5. Retraining and drift episodes
 
 | Criterion | Value | Reason |
 |---|---|---|
-| Minimum labelled rows | 100 | Fewer would leave nothing to train on once the 100-row holdout is set aside. |
-| Cooldown | 20 newly matured labels since the last attempt; severe drift bypasses it | Retraining on almost the same data gives almost the same model. 20 new labels is about one trading month. Severe drift is urgent enough to skip the wait. |
-| Training cutoff | never after the current event's `as_of` | Prevents look-ahead; a test checks this (`test_model_trained_after_as_of_is_never_used`). |
-| Execution | a background job queue in SQLite | A retrain never blocks or delays a forecast, and interrupted jobs resume after a restart. |
+| New actionable alert | The first triggering drift check of an episode, and its first **severe** check, each queue retraining at once | The assignment requires every new actionable alert to start retraining. One alert, one response. |
+| Drift episode | A run of consecutive triggering checks under one serving model. A clear check or a model change ends it; checks on invalid data neither extend nor end it | Without episodes, a persistent shift requests a retrain on every event. In an earlier version, severe drift retrained on every event while abstaining. |
+| Retry within an episode | Only after 20 newly matured labels since the last attempt, and only if no job is queued | Retraining on almost the same data gives almost the same model. 20 labels is about one trading month. |
+| Minimum labelled rows | 100. Below that the request is recorded `BLOCKED` and resumes automatically when enough labels exist | Fewer would leave nothing to train on once the 100-row holdout is set aside. |
+| Training cutoff | Never after the current event's `as_of` | Prevents look-ahead; a test checks this (`test_model_trained_after_as_of_is_never_used`). |
+| Execution | A background job queue in SQLite | A retrain never blocks or delays a forecast, and interrupted jobs resume after a restart. |
+
+Each `DRIFT_CHECK` event records the episode's start event and whether this check was a
+new alert. Each `RETRAIN_REQUESTED` records the episode start, the trigger evidence ID,
+the data SHA-256 and the label cutoff, so the response can be traced to its alert.
 
 ## 6. Promotion gate
 
@@ -133,7 +176,11 @@ matured rows the incumbent is scored on. The candidate never trains on those row
 | Brier improvement | ≥ 2% relative to the incumbent | It must be better, not just different; ties keep the incumbent. |
 | ROC-AUC | may drop by at most 0.01 | Lower Brier must not come from collapsing toward the base rate and losing ranking. |
 
-Each run is logged to MLflow with:
+With no incumbent (the first bootstrap model), there is nothing to compare against. The
+two comparison checks are then recorded as `null`, and the integrity, contract and data
+checks still apply.
+
+Each run is logged to MLflow (experiment `nvda-direction`) with:
 - parameters, data and model SHA-256, the policy values
 - candidate and incumbent metrics
 - the gate outcome, the trigger, and how many holdout rows the incumbent had already
@@ -146,17 +193,19 @@ its rules in this order and stops at the first one that matches:
 1. `INVALID_DATA`
 2. `INSUFFICIENT_DATA`
 3. `MODEL_UNAVAILABLE`
-4. `DRIFT_UNSAFE` (severe PSI or Brier)
+4. `DRIFT_UNSAFE` (PSI ≥ 1.537 or rolling Brier ≥ 0.30)
 5. Otherwise, a prediction from the incumbent.
 
-A retrain-level trigger never changes the current forecast. It only queues a job.
-Data problems come first because drift and performance numbers computed on bad data
-are meaningless.
+A retrain-level trigger (`PSI_RETRAIN`, `BRIER_SKILL`, `BRIER_EXCESS`) never changes the
+current forecast. It only starts or continues a drift episode. Data problems come first
+because drift and performance numbers computed on bad data are meaningless. Abstention
+is reserved for unsafe conditions, never for ordinary uncertainty.
 
 ## 8. Reproduce
 
 ```sh
-python -m src.ml.calibration dataset/all_stocks_5yr.csv --before 2017-01-01            # thresholds in section 3
-python -m src.ml.calibration dataset/all_stocks_5yr.csv --before 2017-01-01 --block 60 # sensitivity check
-python -m pytest -q
+python -m src.ml.calibration dataset/all_stocks_5yr.csv --before 2017-01-01             # section 3 thresholds (automatic 43-row blocks)
+python -m src.ml.calibration dataset/all_stocks_5yr.csv --before 2017-01-01 --block 20  # sensitivity: fixed block lengths
+python -m src.ml.calibration dataset/all_stocks_5yr.csv --before 2017-01-01 --block 60
+python -m pytest -q                                                                      # includes tests for each rule above
 ```
