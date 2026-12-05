@@ -5,7 +5,7 @@ services:
     environment:
       ROLL_NO: ${ROLL_NO:-}
       DATA_MODE: ${DATA_MODE:-offline}
-      DATASET_PATH: ${DATASET_PATH:-/data/nvda.csv}
+      DATASET_PATH: ${DATASET_PATH:-/data/all_stocks_5yr.csv}
       MARKET_API_URL: ${MARKET_API_URL:-}
       MARKET_API_TOKEN: ${MARKET_API_TOKEN:-}
       SESSION_ID: ${SESSION_ID:-}

@@ -24,9 +24,9 @@ endpoint. Local contract tests can use HTTP. Replay configuration is validated
 at startup. The listener is planned for a later phase.
 
 Compose mounts dataset/ read-only at /data and creates a persistent /evidence
-volume. The existing all_stocks_5yr.csv has a multi-stock schema with a Name
-column. Confirm the approved training source and prepare an NVDA-only snapshot
-before training. Set DATASET_PATH to that six-column snapshot.
+volume. DATASET_PATH defaults to /data/all_stocks_5yr.csv. That multi-stock file
+has a Name column, and the loader keeps only the NVDA rows. A six-column NVDA-only
+CSV also works.
 
 ## Architecture
 
@@ -126,3 +126,24 @@ lint and tests, validates Compose and monitoring configuration, builds the app
 image, and smoke-tests the stack. A successful push to main or a v-prefixed tag
 publishes a commit-SHA image to GHCR. Version tags also receive a matching image
 tag. The workflow authenticates with the built-in GitHub token.
+
+
+## SQLite and replay API
+
+The FastAPI service listens on port 8000. GET /health and GET /ready report
+liveness and readiness. GET /prediction/latest returns the last attempted
+assignment envelope, or 404. GET /agent/status reports the current phase and
+last recorded action. GET /metrics exposes Prometheus metrics. GET /model and
+GET /agent/events are local inspection extensions for the serving manifest and
+recent agent evidence.
+
+Configure DATA_MODE=replay, MARKET_API_URL, MARKET_API_TOKEN, SESSION_ID and
+ROLL_NO in the private environment before an instructor replay. The service
+automatically polls the instructor's session and bars endpoints and posts to
+the instructor's prediction and agent-event endpoints. Offline startup makes
+no instructor calls. The SQLite database and exported JSONL files are under
+EVIDENCE_PATH. Raw snapshots are archived under snapshots/. SQLite preserves
+the exact submitted envelopes, HTTP attempts, receipts, model history, drift
+measurements, and retraining jobs across restarts. Keep the evidence volume
+when stopping Compose. See [REPLAY.md](REPLAY.md) for the step-by-step replay
+execution, evidence and recovery guide.

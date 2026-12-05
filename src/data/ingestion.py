@@ -109,24 +109,29 @@ def clean(records, source):
         reason = "duplicate date" if len(group) > 1 else _problem(group[0])
         if reason:
             rejected.append({"date": day, "reason": reason})
-        bar = {"date": day, "source": source}
+        bar = {"date": day, "source": group[0].get("_source", source)}
         bar.update({key: math.nan if reason else float(group[0][key]) for key in OHLCV})
         bars.append(bar)
     return bars, rejected
 
 
-def load_offline(path, symbol="NVDA"):
-    """Load a local OHLCV CSV: a six-column snapshot or the multi-stock file with Name."""
+def read_records(path, symbol="NVDA"):
+    """Raw rows of a local OHLCV CSV: a six-column snapshot or the multi-stock file with Name."""
     path = Path(path)
     with open(path, encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
         columns = set(reader.fieldnames or [])
         if not {"date", *OHLCV} <= columns:
             raise ValueError("CSV needs date, open, high, low, close and volume columns")
-        records = [row for row in reader if "Name" not in columns or row["Name"] == symbol]
+        records = [{k: row[k] for k in ("date", *OHLCV)} for row in reader
+                   if "Name" not in columns or row["Name"] == symbol]
     if not records:
         raise ValueError(f"No {symbol} rows in {path.name}")
-    return clean(records, f"offline:{path.name}")
+    return records
+
+
+def load_offline(path, symbol="NVDA"):
+    return clean(read_records(path, symbol), f"offline:{Path(path).name}")
 
 
 def load_replay(records, session_id):

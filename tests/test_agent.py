@@ -80,15 +80,35 @@ def incumbent(tmp_path, records):
 # --- decision branches -------------------------------------------------------------
 
 @pytest.mark.parametrize("corrupt", [
-    lambda r: r[100].update(close=""),
-    lambda r: r[-1].update(low=r[-1]["high"] * 2),
-    lambda r: r.append(dict(r[5])),
+    lambda r: r[-1].update(low=r[-1]["high"] * 2),   # the as_of bar itself
+    lambda r: r[-15].update(close=None),             # inside the latest feature window
+    lambda r: r.append(dict(r[-1])),                 # duplicate as_of
+    lambda r: [r[i].update(volume=-1) for i in range(-50, -21, 2)],  # 15 of last 50 invalid
 ])
 def test_invalid_data_abstains(records, incumbent, corrupt):
     corrupt(records)
     decision, rows = decide(records, incumbent, [], POLICY)
     assert (decision["status"], decision["reason_code"], rows) == ("ABSTAINED", "INVALID_DATA", None)
     assert decide("not a list", incumbent, [], POLICY)[0]["reason_code"] == "INVALID_DATA"
+
+
+@pytest.mark.parametrize("corrupt", [
+    lambda r: r[100].update(close=""),               # old history
+    lambda r: r[5].update(low=r[5]["high"] * 2),
+    lambda r: r.append(dict(r[50])),                 # old duplicate date
+    lambda r: r.insert(3, {"date": "not-a-date", "close": 1}),
+])
+def test_old_bad_rows_are_quarantined_not_fatal(records, incumbent, corrupt):
+    corrupt(records)
+    decision, rows = decide(records, incumbent, [], POLICY)
+    assert decision["status"] == "PREDICTED" and decision["quarantined"]["count"] >= 1
+    assert rows is not None and not any(r["close"] is None and r["target"] is not None for r in rows)
+
+
+def test_snapshot_must_end_at_event_as_of(records, incumbent):
+    assert decide(records, incumbent, [], POLICY, as_of=records[-1]["date"])[0]["status"] == "PREDICTED"
+    decision, _ = decide(records[:-1], incumbent, [], POLICY, as_of=records[-1]["date"])
+    assert decision["reason_code"] == "INVALID_DATA"
 
 
 def test_insufficient_history_abstains(records, incumbent):
@@ -212,13 +232,40 @@ def test_candidate_rejected_when_not_better(tmp_path, records, incumbent):
     assert result["candidate"] in [m["model_version"] for m in kept]  # kept for audit, not served
 
 
-def test_candidate_rejected_without_enough_unseen_validation(tmp_path, records):
+def test_recent_incumbent_is_compared_on_the_same_holdout(tmp_path, records):
+    """A recently trained incumbent is still scored on the candidate's 100-row holdout,
+    and the rows it may have trained on are counted, not hidden."""
     rows = rows_of(records)
-    incumbent = install(tmp_path, rows, Constant(0.5), through=rows[-40]["date"])
+    install(tmp_path, rows, Constant(0.5), through=rows[-40]["date"])
     result = retraining.handle_retraining(request(rows), rows, {}, tmp_path, POLICY, SPEC)
-    assert result["outcome"] == "rejected"
-    assert result["gate"]["checks"]["validation_rows"] is False and result["gate"]["comparison_rows"] < 100
+    gate = result["gate"]
+    assert gate["comparison_rows"] == POLICY.holdout_rows and gate["checks"]["validation_rows"]
+    assert 0 < gate["incumbent_seen_rows"] < POLICY.holdout_rows
+    assert result["outcome"] in ("promoted", "rejected") and "incumbent" in gate
+
+
+def test_candidate_without_enough_holdout_is_rejected(tmp_path, records):
+    rows = rows_of(records)
+    incumbent = install(tmp_path, rows, Constant(0.5))
+    short = replace(POLICY, holdout_rows=50)  # promotion still demands 100 validation rows
+    manifest = retraining.save_candidate(tmp_path, retraining.train_candidate(rows, short, SPEC)
+                                         | {"validation_start": rows[-40]["date"]})
+    passed, gate = retraining.evaluate_candidate(tmp_path, manifest, incumbent, rows, POLICY)
+    assert not passed and gate["checks"]["validation_rows"] is False
     assert load_incumbent(tmp_path)[1] == incumbent[1]
+
+
+def test_retraining_run_is_logged_to_mlflow(tmp_path, records):
+    from mlflow.tracking import MlflowClient
+
+    rows = rows_of(records)
+    install(tmp_path, rows, Constant(0.5), through=rows[230]["date"])
+    result = retraining.handle_retraining(request(rows), rows, {}, tmp_path, POLICY, SPEC)
+    run = MlflowClient((tmp_path / "mlruns").resolve().as_uri()).get_run(result["mlflow_run_id"])
+    assert run.data.tags["outcome"] == result["outcome"]
+    assert run.data.params["trained_through"] == rows[-1]["date"]
+    assert run.data.params["policy_psi_retrain"] == str(POLICY.psi_retrain)
+    assert "candidate_brier" in run.data.metrics and "gate_sha256" in run.data.metrics
 
 
 def test_better_candidate_is_promoted(tmp_path, records):

@@ -67,7 +67,7 @@ class Settings:
 
         return cls(
             roll_no=roll_no, data_mode=mode,
-            dataset_path=Path(values.get("DATASET_PATH", "/data/nvda.csv")),
+            dataset_path=Path(values.get("DATASET_PATH", "/data/all_stocks_5yr.csv")),
             evidence_path=Path(values.get("EVIDENCE_PATH", "/evidence")),
             market_api_url=url, market_api_token=token, session_id=session,
             poll_seconds=poll_seconds, bars_limit=bars_limit,

@@ -9,7 +9,8 @@ from src.data.features import FEATURES
 from src.ml.drift import assess_psi, fit_reference, psi, rolling_brier
 from src.policy import Policy
 
-POLICY = Policy()
+POLICY = Policy(psi_monitor_rows=100, psi_bins=10, psi_warning=.10,
+                psi_retrain=.20, psi_severe=.30)
 
 
 def quantile_sample(n, shift=0.0):
@@ -127,8 +128,8 @@ def test_brier_excess_over_reference():
 
 
 def test_policy_thresholds_are_configurable():
-    policy = Policy.from_env({"POLICY_PSI_SEVERE": "0.5", "POLICY_BRIER_WINDOW": "30"})
-    assert (policy.psi_severe, policy.brier_window) == (0.5, 30)
+    policy = Policy.from_env({"POLICY_PSI_SEVERE": "2.0", "POLICY_BRIER_WINDOW": "30"})
+    assert (policy.psi_severe, policy.brier_window) == (2.0, 30)
     with pytest.raises(ValueError, match="PSI thresholds"):
         Policy(psi_retrain=0.4)
     with pytest.raises(ValueError, match="POLICY_BRIER_WINDOW must be int"):

@@ -73,8 +73,9 @@ def rolling_brier(predictions, rows, policy, reference_brier=None):
     earlier ones.
     """
     outcomes = {r["date"]: r["target"] for r in rows if r["target"] is not None}
-    latest = {p["date"]: p["probability_up"] for p in predictions}
-    matured = sorted((d, p, outcomes[d]) for d, p in latest.items() if d in outcomes)
+    latest = {p["date"]: p for p in predictions}
+    matured = sorted((day, p["probability_up"], p.get("truth", outcomes.get(day)))
+                     for day, p in latest.items() if p.get("truth", outcomes.get(day)) is not None)
     window = matured[-policy.brier_window:]
     result = {"value": None, "status": "insufficient", "matured": len(matured),
               "window": len(window), "reference": reference_brier, "excess": None,

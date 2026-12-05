@@ -11,8 +11,13 @@ from src.data.ingestion import clean, load_offline, load_replay
 def make_records(closes, volumes=None):
     start = date(2024, 1, 1)
     volumes = volumes or [1000 + 10 * i for i in range(len(closes))]
-    return [{"date": (start + timedelta(days=i)).isoformat(), "open": c, "high": c + 1,
-             "low": c - 1, "close": c, "volume": v} for i, (c, v) in enumerate(zip(closes, volumes))]
+    records = []
+    for i, (c, v) in enumerate(zip(closes, volumes)):
+        o = c * (1 + 0.003 * math.cos(i))
+        records.append({"date": (start + timedelta(days=i)).isoformat(), "open": o,
+                        "high": max(o, c) + 1 + 0.1 * (i % 3), "low": min(o, c) - 1, "close": c,
+                        "volume": v})
+    return records
 
 
 def make_bars(closes, volumes=None):
@@ -23,23 +28,38 @@ CLOSES = [100 + 3 * math.sin(i) + 0.2 * i for i in range(40)]
 
 
 def test_feature_values_match_definitions():
-    rows = build_dataset(make_bars(CLOSES))
+    records = make_records(CLOSES)
+    rows = build_dataset(clean(records, "test")[0])
     c, t = np.array(CLOSES), 25
+    bar = records[t]
     returns = c[1:] / c[:-1] - 1  # returns[k] is the return into session k+1
     row = rows[t]
     assert row["ret_1d"] == pytest.approx(c[t] / c[t - 1] - 1)
     assert row["ret_5d"] == pytest.approx(c[t] / c[t - 5] - 1)
     assert row["ret_10d"] == pytest.approx(c[t] / c[t - 10] - 1)
-    assert row["ma_5"] == pytest.approx(c[t - 4:t + 1].mean())
-    assert row["ma_20"] == pytest.approx(c[t - 19:t + 1].mean())
     assert row["vol_5"] == pytest.approx(returns[t - 5:t].std(ddof=1))
     assert row["vol_20"] == pytest.approx(returns[t - 20:t].std(ddof=1))
     diffs = np.diff(c)[t - 14:t]
     gain, loss = diffs.clip(0).mean(), (-diffs).clip(0).mean()
     assert row["rsi_14"] == pytest.approx(100 - 100 / (1 + gain / loss))
-    v = 1000 + 10 * t
-    assert row["volume_chg_1d"] == pytest.approx(v / (v - 10) - 1)
-    assert row["volume_chg_5d"] == pytest.approx(v / (v - 50) - 1)
+    assert row["hl_range"] == pytest.approx((bar["high"] - bar["low"]) / c[t])
+    assert row["close_pos"] == pytest.approx((c[t] - bar["low"]) / (bar["high"] - bar["low"]))
+    assert row["gap"] == pytest.approx(bar["open"] / c[t - 1] - 1)
+    log_v = np.log([r["volume"] for r in records[t - 19:t + 1]])
+    assert row["volume_z"] == pytest.approx((log_v[-1] - log_v.mean()) / log_v.std(ddof=1))
+
+
+def test_features_are_unitless():
+    """Scaling every price by 10x (an uptrend's effect on levels) leaves features unchanged."""
+    base = build_dataset(make_bars(CLOSES))
+    records = make_records(CLOSES)
+    for r in records:
+        r.update({k: r[k] * 10 for k in ("open", "high", "low", "close")})
+    scaled = build_dataset(clean(records, "test")[0])
+    for a, b in zip(base, scaled):
+        for f in FEATURES:
+            if f != "hl_range":  # high/low offsets in make_records are additive, not scaled
+                assert a[f] == pytest.approx(b[f]), f
 
 
 def test_rsi_edges_and_zero_volume_are_safe():
@@ -47,12 +67,12 @@ def test_rsi_edges_and_zero_volume_are_safe():
     flat = build_dataset(make_bars([100.0] * 20))
     assert rising[-1]["rsi_14"] == 100
     assert flat[-1]["rsi_14"] == 50
-    zero = build_dataset(make_bars([100.0] * 8, [0, 0, 5, 5, 5, 5, 5, 5]))
-    assert zero[1]["volume_chg_1d"] is None  # 0 / 0
-    assert zero[2]["volume_chg_1d"] is None  # 5 / 0
-    assert zero[3]["volume_chg_1d"] == 0
-    assert zero[6]["volume_chg_5d"] is None  # 5 / 0 five sessions back
-    assert zero[7]["volume_chg_5d"] == 0
+    constant = build_dataset(make_bars([100.0] * 25, [5] * 25))
+    assert constant[-1]["volume_z"] is None  # zero std
+    zero = build_dataset(make_bars([100.0] * 25, [0] + [5 + i for i in range(24)]))
+    assert zero[19]["volume_z"] is None and zero[20]["volume_z"] is not None  # log(0) window
+    flat = clean([{"date": "2024-01-01", "open": 5, "high": 5, "low": 5, "close": 5, "volume": 1}], "t")[0]
+    assert build_dataset(flat)[0]["close_pos"] == 0.5
 
 
 def test_warmup_rows_are_incomplete_then_complete():
@@ -99,8 +119,9 @@ def test_invalid_records_block_windows_and_labels():
     assert rows[bad]["close"] is None and rows[bad]["target"] is None
     assert rows[bad - 1]["target"] is None      # next session unknown: no label
     assert rows[bad + 1]["ret_1d"] is None      # no return across the gap
-    assert rows[bad + 19]["ma_20"] is None      # window still contains the gap
-    assert rows[bad + 5]["ma_5"] is not None    # window has passed the gap
+    assert rows[bad + 1]["gap"] is None         # no previous close
+    assert rows[bad + 19]["vol_20"] is None     # window still contains the gap
+    assert rows[bad + 6]["vol_5"] is not None   # window has passed the gap
     x, _, dates = training_arrays(rows)
     assert records[bad]["date"] not in dates and not np.isnan(x).any()
 

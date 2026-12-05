@@ -41,7 +41,7 @@ def train_candidate(rows, policy, spec=DEFAULT_SPEC):
     x, y, dates = training_arrays(rows)
     if len(y) < policy.retrain_min_labelled:
         raise ValueError(f"Need {policy.retrain_min_labelled} labelled rows, found {len(y)}")
-    holdout = max(policy.promotion_min_validation, int(len(y) * policy.validation_fraction))
+    holdout = max(policy.promotion_min_validation, policy.holdout_rows)
     split = len(y) - holdout
     if split < 2:
         raise ValueError(f"No training rows left before a {holdout}-row validation holdout")

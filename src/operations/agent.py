@@ -2,10 +2,11 @@
 
 import json
 import logging
+import math
 
 import numpy as np
 
-from src.data.features import FEATURES, build_dataset
+from src.data.features import FEATURES, WARMUP, build_dataset
 from src.data.ingestion import load_replay
 from src.ml.drift import assess_psi, complete_rows, rolling_brier
 from src.operations.metrics import record_drift
@@ -13,11 +14,15 @@ from src.operations.metrics import record_drift
 logger = logging.getLogger(__name__)
 
 
-def decide(records, incumbent, history, policy, session_id="local"):
-    """Apply the decision policy to one market snapshot.
+def decide(records, incumbent, history, policy, session_id="local", as_of=None):
+    """Apply the decision policy to the market history available now.
 
-    records: raw OHLCV bars available now. incumbent: (artifact, manifest) or None.
+    records: raw OHLCV bars (snapshot or bar store). incumbent: (artifact, manifest) or None.
     history: earlier decisions; PREDICTED ones by the incumbent feed rolling Brier.
+    as_of: the event's session date; the latest valid bar must be that session.
+    Invalid rows are quarantined (kept as gaps, never filled). The decision abstains with
+    INVALID_DATA only when the latest feature window touches a quarantined row or too few
+    rows in the monitoring window are valid.
     Returns (decision, rows); rows is None when the data was invalid.
     """
     decision = {"date": None, "status": "ABSTAINED", "reason_code": None, "direction": None,
@@ -28,13 +33,19 @@ def decide(records, incumbent, history, policy, session_id="local"):
         decision["reason_code"] = code
         return log(decision), rows
 
-    # 1-2. Data validation: any rejected record invalidates the snapshot.
+    # 1-2. Row-level validation.
     try:
         bars, rejected = load_replay(records, session_id)
     except ValueError:
-        bars, rejected = [], [{"reason": "malformed snapshot"}]
-    if rejected:
-        decision["rejected"] = rejected
+        bars, rejected = [], [{"date": None, "reason": "malformed snapshot"}]
+    decision["quarantined"] = {"count": len(rejected), "rows": rejected[-20:]}
+    if not bars:
+        return abstain("INVALID_DATA")
+    usable = [math.isfinite(b["close"]) for b in bars]
+    monitored = usable[-policy.psi_monitor_rows:]
+    if ((as_of is not None and bars[-1]["date"] != as_of) or not all(usable[-(WARMUP + 1):])
+            or sum(monitored) / len(monitored) < policy.min_valid_share):
+        decision["date"] = as_of or bars[-1]["date"]
         return abstain("INVALID_DATA")
     rows = build_dataset(bars)
     decision["date"] = rows[-1]["date"]

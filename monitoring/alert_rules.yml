@@ -2,7 +2,7 @@ groups:
   - name: nvda-operations
     rules:
       - alert: NvdaPsiWarning
-        expr: 'nvda_feature_psi >= 0.20'
+        expr: 'nvda_feature_psi >= 0.862'  # src/policy.py psi_retrain (null p99)
         for: 2m
         labels:
           severity: warning
@@ -11,7 +11,7 @@ groups:
           summary: "Feature PSI exceeds warning threshold"
           value: '{{ $value }}'
       - alert: NvdaPsiCritical
-        expr: 'nvda_feature_psi >= 0.30'
+        expr: 'nvda_feature_psi >= 1.262'  # src/policy.py psi_severe (null p99.9)
         for: 2m
         labels:
           severity: critical

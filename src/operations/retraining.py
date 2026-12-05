@@ -1,15 +1,21 @@
 """Retraining policy and the candidate promotion gate requested by the agent."""
 
+import logging
+import os
 import re
+import time
+from dataclasses import asdict
 
 import numpy as np
 
-from src.data.features import training_arrays
+from src.data.features import FEATURES, training_arrays
 from src.ml.training import score
 from src.model import (DEFAULT_SPEC, load_artifact, load_incumbent, promote, save_candidate,
                        train_candidate)
 from src.operations.agent import log
 from src.operations.metrics import RETRAIN_ATTEMPTS, record_retrain_outcome
+
+logger = logging.getLogger(__name__)
 
 
 def handle_retraining(decision, rows, state, root, policy, spec=DEFAULT_SPEC):
@@ -44,8 +50,51 @@ def handle_retraining(decision, rows, state, root, policy, spec=DEFAULT_SPEC):
         promote(root, manifest)
     outcome = "promoted" if passed else "rejected"
     record_retrain_outcome(outcome)
-    return log({**out, "outcome": outcome, "candidate": manifest["model_version"],
-                "incumbent": incumbent and incumbent[1]["model_version"], "gate": gate})
+    result = {**out, "outcome": outcome, "candidate": manifest["model_version"],
+              "candidate_sha256": manifest["model_sha256"],
+              "incumbent": incumbent and incumbent[1]["model_version"], "gate": gate}
+    result["mlflow_run_id"] = log_mlflow(root, manifest, result, policy)
+    return log(result)
+
+
+def log_mlflow(root, manifest, result, policy):
+    """Record a promoted or rejected candidate as an MLflow run; never blocks retraining.
+
+    Uses an explicit client (no process-global tracking URI or active run), so the
+    training thread cannot interfere with anything else in the process.
+    """
+    try:
+        from mlflow.entities import Metric, Param, RunTag
+        from mlflow.tracking import MlflowClient
+
+        client = MlflowClient(os.getenv("MLFLOW_TRACKING_URI") or (root / "mlruns").resolve().as_uri())
+        experiment = client.get_experiment_by_name("nvda-direction")
+        experiment_id = experiment.experiment_id if experiment else client.create_experiment("nvda-direction")
+        run = client.create_run(experiment_id, run_name=f"{result['outcome']}-{manifest['model_version']}")
+        run_id = run.info.run_id
+        gate = result["gate"]
+        params = {"features": ",".join(FEATURES), "model": manifest["spec"].get("name"),
+                  **{f"model_{k}": v for k, v in manifest["spec"].get("params", {}).items()},
+                  "trained_through": manifest["trained_through"],
+                  "validation_start": manifest["validation_start"],
+                  "data_sha256": manifest["data_sha256"], "model_sha256": manifest["model_sha256"],
+                  **{f"policy_{k}": v for k, v in asdict(policy).items()}}
+        metrics = {**{f"{who}_{k}": v for who in ("candidate", "incumbent")
+                      for k, v in gate.get(who, {}).items() if v is not None},
+                   **{f"gate_{k}": float(v) for k, v in gate["checks"].items() if v is not None}}
+        tags = {"outcome": result["outcome"], "triggers": ",".join(result["triggers"]),
+                "incumbent": str(result["incumbent"]), "model_version": manifest["model_version"]}
+        stamp = int(time.time() * 1000)
+        client.log_batch(run_id, metrics=[Metric(k, float(v), stamp, 0) for k, v in metrics.items()],
+                         params=[Param(k, str(v)) for k, v in params.items()],
+                         tags=[RunTag(k, v) for k, v in tags.items()])
+        client.log_artifact(run_id, str(root / manifest["model_path"]), "model")
+        client.log_dict(run_id, manifest, "manifest.json")
+        client.set_terminated(run_id)
+        return run_id
+    except Exception as exc:  # a tracking-server outage must not stop the agent
+        logger.warning("MLflow logging failed: %s", type(exc).__name__)
+        return None
 
 
 def contract_ok(model, x):
@@ -62,18 +111,24 @@ def contract_ok(model, x):
 def evaluate_candidate(root, manifest, incumbent, rows, policy):
     """Mandatory promotion checks. Every check must be True (None = not applicable).
 
-    Both models are scored on the same matured validation rows that neither was trained
-    on: dates at or after the candidate's validation start and the incumbent's training end.
+    Both models are scored on the candidate's holdout: the most recent matured labels,
+    which the candidate never trained on. An incumbent trained after the holdout began
+    has seen some of those rows; that can only favour the incumbent (wrongful rejection,
+    never wrongful promotion), and the count is recorded as incumbent_seen_rows.
     """
     x, y, dates = training_arrays(rows)
-    floor = max(manifest["validation_start"], incumbent[1]["trained_through"]) \
-        if incumbent else manifest["validation_start"]
-    idx = [i for i, d in enumerate(dates) if d >= floor]
-    checks = {"data_valid": all(r["close"] is not None for r in rows),
+    idx = [i for i, d in enumerate(dates) if d >= manifest["validation_start"]]
+    checks = {"data_valid": bool(np.isfinite(x).all() and set(y.tolist()) <= {0, 1}
+                                 and all(a < b for a, b in zip(dates, dates[1:]))),
               "validation_rows": len(idx) >= policy.promotion_min_validation,
               "sha256": False, "api_contract": False,
               "brier_improvement": None, "auc_not_worse": None}
-    gate = {"checks": checks, "comparison_rows": len(idx), "comparison_start": floor}
+    gate = {"checks": checks, "comparison_rows": len(idx), "comparison_start": manifest["validation_start"],
+            "incumbent_seen_rows": sum(dates[i] < incumbent[1]["trained_through"] for i in idx)
+            if incumbent else 0,
+            "criteria": {"min_validation_rows": policy.promotion_min_validation,
+                         "min_relative_brier_improvement": policy.promotion_min_brier_improvement,
+                         "max_auc_drop": policy.promotion_max_auc_drop}}
     if re.fullmatch(r"[0-9a-f]{64}", manifest["model_sha256"]):
         try:
             artifact = load_artifact(root, manifest)
@@ -107,19 +162,24 @@ if __name__ == "__main__":
     from pathlib import Path
 
     from src.data.features import build_dataset
-    from src.data.ingestion import load_offline
+    from src.data.ingestion import clean, load_offline
+    from src.operations.store import Store
     from src.policy import Policy
 
-    parser = argparse.ArgumentParser(description="Train and gate a first incumbent from offline data.")
-    parser.add_argument("csv")
+    parser = argparse.ArgumentParser(description="Train and gate a model from the development CSV "
+                                     "or, during replay, from the bar store (state.sqlite3).")
+    parser.add_argument("csv", help="development CSV, or the replay state.sqlite3")
     parser.add_argument("root", type=Path)
     parser.add_argument("--through", help="last date (YYYY-MM-DD) of history to use")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    bars, rejected = load_offline(args.csv)
-    if rejected:
-        raise SystemExit(f"Refusing to train on {len(rejected)} rejected records")
+    if args.csv.endswith(".sqlite3"):  # currently visible replay data, quarantined rows as gaps
+        bars, rejected = clean(Store(args.csv).bar_records(args.through), "store")
+    else:
+        bars, rejected = load_offline(args.csv)
+        if rejected:
+            raise SystemExit(f"Refusing to train on {len(rejected)} rejected records")
     rows = build_dataset([b for b in bars if args.through is None or b["date"] <= args.through])
     result = handle_retraining({"retrain": True, "date": rows[-1]["date"], "triggers": ["BOOTSTRAP"],
-                                "severe": False}, rows, {}, args.root, Policy.from_env())
+                                "severe": False}, rows, {}, args.root, Policy())
     raise SystemExit(0 if result["outcome"] == "promoted" else 1)

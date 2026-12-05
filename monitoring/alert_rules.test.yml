@@ -5,7 +5,7 @@ tests:
   - interval: 15s
     input_series:
       - series: 'nvda_feature_psi{feature="rsi_14",instance="api:8000"}'
-        values: '0.30+0x10'
+        values: '1.30+0x10'
       - series: 'nvda_rolling_brier{instance="api:8000"}'
         values: '0.30+0x10'
       - series: 'nvda_model_available{instance="api:8000"}'
@@ -21,7 +21,7 @@ tests:
               family: psi
             exp_annotations:
               summary: Feature PSI exceeds critical threshold
-              value: '0.3'
+              value: '1.3'
       - eval_time: 2m
         alertname: NvdaBrierCritical
         exp_alerts:
@@ -45,7 +45,7 @@ tests:
   - interval: 15s
     input_series:
       - series: 'nvda_feature_psi{feature="ret_1d",instance="api:8000"}'
-        values: '0.20+0x10'
+        values: '0.90+0x10'
       - series: 'nvda_rolling_brier{instance="api:8000"}'
         values: '0.25+0x10'
       - series: 'up{job="ml-api",instance="api:8000"}'
@@ -61,7 +61,7 @@ tests:
               family: psi
             exp_annotations:
               summary: Feature PSI exceeds warning threshold
-              value: '0.2'
+              value: '0.9'
       - eval_time: 2m
         alertname: NvdaPsiCritical
       - eval_time: 2m

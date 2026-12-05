@@ -58,8 +58,8 @@ def build_dataset(bars):
         hl_range = (high - low) / close
         close_pos = np.where(high > low, (close - low) / (high - low), 0.5)  # flat bar: middle
         log_volume = np.where(volume > 0, np.log(volume), np.nan)        # zero volume: undefined
+        volume_z = (log_volume - _trailing(log_volume, 20, np.mean)) / _trailing(log_volume, 20, _std)
     rsi = np.where(avg_gain + avg_loss == 0, 50.0, rsi)  # flat window: neutral
-    volume_mean, volume_std = _trailing(log_volume, 20, np.mean), _trailing(log_volume, 20, _std)
 
     columns = {
         "ret_1d": ret_1d,
@@ -70,7 +70,7 @@ def build_dataset(bars):
         "hl_range": hl_range,
         "close_pos": np.where(np.isnan(hl_range), np.nan, close_pos),
         "gap": _change(opening, prev_close),
-        "volume_z": np.where(volume_std > 0, (log_volume - volume_mean) / np.where(volume_std > 0, volume_std, 1), np.nan),
+        "volume_z": np.where(np.isfinite(volume_z), volume_z, np.nan),  # constant volume: undefined
         "rsi_14": rsi,
     }
 
