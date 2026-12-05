@@ -1,5 +1,6 @@
 """PSI feature drift and rolling Brier performance monitoring. Pure functions."""
 
+import math
 from bisect import bisect_right
 
 import numpy as np
@@ -112,9 +113,9 @@ def rolling_brier(predictions, rows, policy, reference_brier=None):
     if all(base[day] is not None for day, _, _ in window):
         diff = np.array([(p - y) ** 2 - (base[day] - y) ** 2 for day, p, y in window])
         gap = round(float(diff.mean()), 12)
-        limit = round(policy.brier_skill_z * float(diff.std(ddof=1)) / np.sqrt(len(diff)), 12)
+        limit = round(policy.brier_skill_z * float(diff.std(ddof=1)) / math.sqrt(len(diff)), 12)
         result.update(baseline=float(np.mean([(base[day] - y) ** 2 for day, _, y in window])),
-                      skill_gap=gap, skill_limit=limit, skill_exceeded=gap > limit)
+                      skill_gap=gap, skill_limit=limit, skill_exceeded=bool(gap > limit))
     result["status"] = ("severe" if value >= policy.brier_severe else "degraded"
                         if result["skill_exceeded"] or result["excess_exceeded"] else "healthy")
     return result

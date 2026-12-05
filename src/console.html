@@ -43,6 +43,8 @@
   </div>
 </header>
 
+<p id="note" class="hint" hidden></p>
+
 <dialog id="connect" aria-labelledby="connect-title">
   <form id="form">
     <h2 id="connect-title" style="margin-top:0">Run the agent</h2>
@@ -121,6 +123,8 @@ async function refresh() {
     $("link").textContent = connected ? `${conn.url}${progress}` : "Not running";
     $("link").className = "pill " + (connected ? "ok" : "warn");
     $("open").disabled = connected;
+    $("note").hidden = !conn.note;
+    $("note").textContent = conn.note || "";
   } else {
     $("link").textContent = "Service unreachable"; $("link").className = "pill bad";
   }

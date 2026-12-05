@@ -1,4 +1,5 @@
 import copy
+import json
 import math
 
 import numpy as np
@@ -146,6 +147,7 @@ def test_brier_skill_needs_a_significant_paired_gap():
     rows = labelled_rows(80)
     worse = rolling_brier(predictions(rows, 0.48, 0.52), rows, POLICY)
     assert worse["skill_gap"] > worse["skill_limit"] and worse["skill_exceeded"]
+    assert json.loads(json.dumps(worse, allow_nan=False)) == worse  # recorded as evidence: plain JSON types
     noisy = rolling_brier([{"date": r["date"], "probability_up": 0.7 if i % 4 < 2 else 0.3}
                            for i, r in enumerate(rows) if r["target"] is not None], rows, POLICY)
     assert noisy["value"] == pytest.approx(0.29, abs=0.01)  # confident, right only half the time

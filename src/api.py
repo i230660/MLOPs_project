@@ -171,7 +171,8 @@ def connection(request: Request):
             "session_id": settings.session_id, "url": shown(settings.market_api_url) or None,
             "source": "dataset" if central else "market_api" if running else None,
             "events_total": central.total if central else None,
-            "events_done": central.done if central else None}
+            "events_done": central.done if central else None,
+            "note": central.note if central else None}
 
 
 @app.post("/connect", status_code=201)

@@ -118,12 +118,15 @@ def clean(records, source):
 
 
 def _csv_records(file, symbol):
+    """Rows of date + OHLCV; header names are matched case-insensitively and extra columns
+    are ignored. A Name/symbol/ticker column, if present, keeps only `symbol` rows."""
     reader = csv.DictReader(file)
-    columns = set(reader.fieldnames or [])
-    if not {"date", *OHLCV} <= columns:
+    columns = {name.strip().lower(): name for name in reader.fieldnames or []}
+    if not {"date", *OHLCV} <= columns.keys():
         raise ValueError("CSV needs date, open, high, low, close and volume columns")
-    return [{k: row[k] for k in ("date", *OHLCV)} for row in reader
-            if "Name" not in columns or row["Name"] == symbol]
+    ticker = next((columns[k] for k in ("name", "symbol", "ticker") if k in columns), None)
+    return [{k: row[columns[k]] for k in ("date", *OHLCV)} for row in reader
+            if ticker is None or str(row[ticker]).strip().upper() == symbol]
 
 
 def read_records(path, symbol="NVDA"):

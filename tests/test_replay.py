@@ -1,7 +1,7 @@
 import json
 import time
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -595,3 +595,27 @@ def test_console_url_that_is_not_a_dataset_needs_env_credentials(monkeypatch, tm
         response = client.post("/connect", json={"url": "https://replay.test/?sig=secret"})
         assert response.status_code == 422 and "MARKET_API_TOKEN" in response.json()["detail"]
         assert "secret" not in response.text and client.get("/connection").json()["connected"] is False
+
+
+def test_dataset_headers_are_case_insensitive_and_filter_the_symbol_column():
+    from src.data.ingestion import parse_dataset
+    text = ("date,Open,High,Low,Close,Volume,daily_return,symbol\n"
+            "2024-09-26,126.6,127.4,121.6,123.8,302582900,0.004,NVDA\n"
+            "2024-09-27,123.7,123.8,119.0,121.2,271009200,-0.021,AMD\n"
+            "2024-09-30,118.1,121.3,117.9,,226553700,0.0003,NVDA\n")
+    assert parse_dataset(text.encode()) == [
+        {"date": "2024-09-26", "open": 126.6, "high": 127.4, "low": 121.6, "close": 123.8, "volume": 302582900},
+        {"date": "2024-09-30", "open": 118.1, "high": 121.3, "low": 117.9, "close": None, "volume": 226553700},
+    ]                                                   # blank close kept as null for validation
+    assert parse_dataset(b"<html>not a dataset</html>") is None
+
+
+def test_dataset_after_a_long_gap_warms_up_before_scoring():
+    from src.operations.simulator import DatasetCentral
+    days = [(date(2024, 9, 2) + timedelta(days=i)).isoformat() for i in range(60)]
+    records = [dict(date=d, open=1, high=1, low=1, close=1, volume=1) for d in days]
+    joined = DatasetCentral(records, "s", history_through="2024-09-01")
+    assert (joined.first, joined.total, joined.note) == (0, 59, None)   # continues the history
+    gapped = DatasetCentral(records, "s", history_through="2018-02-07")
+    assert (gapped.first, gapped.total) == (21, 38) and "warm-up" in gapped.note
+    assert gapped.days[gapped.first] == days[21]                       # first scored day

@@ -15,8 +15,11 @@ from threading import Lock
 
 import httpx
 
+from src.data.features import WARMUP
 from src.operations.replay import now
 from src.operations.store import utc_now
+
+MAX_GAP_DAYS = 10  # longest market closure between consecutive sessions is well under this
 
 
 def _day(record):
@@ -37,10 +40,21 @@ class DatasetCentral:
         self.records = sorted((r for r in records if _day(r)), key=_day)
         self.keys = [_day(r) for r in self.records]
         self.days = sorted(set(self.keys))
+        self.note = None
         if history_through is None:  # no development history: first 60% warms the model up
             self.first = int(len(self.days) * .6)
+            self.note = f"No development history: the first {self.first} sessions are warm-up."
         else:
             self.first = bisect_right(self.days, history_through)
+            new = self.days[self.first] if self.first < len(self.days) else None
+            gap = (date.fromisoformat(new) - date.fromisoformat(history_through)).days if new else 0
+            if gap > MAX_GAP_DAYS:
+                # Not a continuation: windows across the gap compare prices years apart (and
+                # across splits), so the first WARMUP+1 new sessions are history, not events.
+                self.first += WARMUP + 1
+                self.note = (f"The dataset starts {new}, {gap} days after the development data "
+                             f"ends ({history_through}); its first {WARMUP + 1} sessions are "
+                             "warm-up so no forecast uses features spanning the gap.")
         self.total = len(self.days) - 1 - self.first  # the last day only settles the final event
         if self.total < 1:
             raise ValueError(f"The dataset has no trading days to forecast after {history_through} "
