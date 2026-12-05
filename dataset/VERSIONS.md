@@ -26,3 +26,32 @@ Compare their DVC hashes from the tip of this branch with:
 Restore the older snapshot separately with:
 
     dvc get . dataset/nvda_history.csv --rev HEAD~1 --out nvda_history_v1.csv
+
+## Synthetic volume drift fixture
+
+The separate file dataset/nvda_history_drift.csv is for validation and drift
+testing. Keep dataset/nvda_history.csv as the real training snapshot.
+
+Both datasets have 1,259 sessions through 2018-02-07. The fixture multiplies
+volume for the final 250 sessions by alternating 2 and 10, starting with 2 on
+2017-02-10. Earlier rows, dates and OHLC values are unchanged. The
+mean volume over the affected period rises from 17,049,962 to 99,716,732
+shares. SHA-256 of the fixture: b4bbe21f940816632bff9b51f0f96e5182f4c687f0b33b6e7cac45d642662114
+
+| Compare | Change |
+| --- | --- |
+| Initial vs full history | 277 real sessions appended |
+| Full history vs drift fixture | 250 volumes changed; no dates or prices changed |
+| Initial vs drift fixture | 277 dates added; 250 of those added dates have synthetic volume |
+
+On this branch, compare the version storage with:
+
+    dvc diff --show-hash 8ca063f e717cf9
+    dvc diff --show-hash e717cf9 HEAD
+
+The second diff reports an added file because the real snapshot and synthetic
+fixture are stored side by side. Use these commands to inspect their actual
+CSV differences:
+
+    dvc pull
+    git diff --no-index -- dataset/nvda_history.csv dataset/nvda_history_drift.csv
