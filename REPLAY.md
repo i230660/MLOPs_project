@@ -47,26 +47,37 @@ make up          # docker compose up --build -d
 make logs        # docker compose logs -f api
 ```
 
-Open **http://localhost:8000**. The replay console opens a popup. Enter the **live API
-URL** (base URL without `/v1`), the bearer token, the session ID and the roll number, then
-choose **Connect and start**. The listener starts at once.
+Open **http://localhost:8000**. The replay console opens a popup with one field, **URL**.
+Enter it and choose **Run**.
+
+- **A dataset URL** (CSV with `date,open,high,low,close,volume`, a multi-stock CSV with a
+  `Name` column, or JSON bars) is downloaded once, up to 50 MB.
+  - It is replayed one trading day at a time, starting after the development data ends,
+    through the exact workflow in section 4: validation, drift checks, the decision, the
+    payload persisted before submission, receipts, evidence, retraining and settlement.
+  - An in-process simulator of the instructor API drives it. It makes no network calls
+    and repairs nothing.
+  - A file in the repository's `dataset/` folder also works: enter `/data/<file>.csv`.
+- **Any other URL** is treated as the live market API base URL. `ROLL_NO`,
+  `MARKET_API_TOKEN` and `SESSION_ID` are read from `.env`, and the popup says which ones
+  are missing.
 
 The page refreshes every 3 seconds. It shows:
+- progress (days done of the total)
 - agent state, last event, drift flag and last receipt
 - the latest prediction (direction, P(up), reason, model, snapshot hash)
 - coverage, accuracy, balanced accuracy and Brier score
 - the serving model
 - the last 30 agent events
 
-Only connection details can be entered; decision criteria stay frozen in the code. The
-token stays in server memory and is never shown, logged or written to evidence. A second
-connect is refused with HTTP 409.
+Only the data source can be entered; decision criteria stay frozen in the code. Tokens
+and URL query strings are never shown or logged. A second run is refused with HTTP 409,
+so restart the container to run another dataset.
 
-If the container restarts, the popup appears again: re-enter the details, and the
-listener resumes from the stored evidence. If `.env` already sets `DATA_MODE=replay`
-with credentials, the listener starts by itself and the page only shows the outputs.
-
-Check it is healthy: `curl -s localhost:8000/health`, `curl -s localhost:8000/agent/status`.
+If the container restarts mid-run, enter the same URL again. The run resumes from the
+stored evidence, and stored payloads are resent unchanged. If `.env` already sets
+`DATA_MODE=replay` with credentials, the listener starts by itself and the page only
+shows the outputs.
 
 ## 4. What happens in each phase
 
@@ -212,3 +223,75 @@ python -m modal deploy modal_app.py    # prints https://<workspace>--nvda-model-
 `/predict` runs the same validation, drift and abstention rules as the replay, and needs
 about 271 daily bars to predict. With fewer it abstains with `INSUFFICIENT_DATA`. The app
 scales to zero when idle, so the first call after a pause takes a few seconds.
+
+## 9. Cloud deployment (one week, no laptop needed)
+
+The full Compose stack runs unchanged on one Linux VM.
+[deploy/compose.cloud.yaml](deploy/compose.cloud.yaml) adds two things:
+- Caddy as the only public entry point, with HTTPS certificates obtained automatically.
+- `restart: unless-stopped` on every service, so the stack comes back after a crash or reboot.
+
+**1. Create the VM.** Any provider works, including student credits from the GitHub
+Student Developer Pack or Azure for Students.
+- Ubuntu 24.04, at least **2 vCPU and 4 GB RAM** (8 GB is more comfortable), 30 GB disk.
+- Give it a **static public IP**.
+- Allow inbound TCP **22, 80 and 443** only.
+
+**2. Install Docker and get the code** (over SSH):
+
+```sh
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER && newgrp docker
+sudo apt-get install -y make git
+git clone <your repository URL> nvda && cd nvda
+```
+
+**3. Copy the development CSV**, which is not in Git. Run this from your laptop:
+
+```sh
+scp dataset/all_stocks_5yr.csv <user>@<vm-ip>:~/nvda/dataset/
+```
+
+**4. Configure** `.env` on the VM (`cp .env.example .env`, then edit):
+
+```sh
+ROLL_NO=<your roll number>
+DATA_MODE=offline                        # the instructor starts runs from the console popup
+PUBLIC_HOST=<vm-ip>.sslip.io             # e.g. 203.0.113.5.sslip.io; resolves to the VM, no domain needed
+GRAFANA_ADMIN_PASSWORD=<a strong password>
+SLACK_WEBHOOK_URL=<your webhook>         # for the Alertmanager-to-Slack evidence
+```
+
+**5. Start the stack:**
+
+```sh
+make train       # optional: serve a trained model from the start
+make cloud-up    # docker compose -f compose.yaml -f deploy/compose.cloud.yaml up --build -d
+```
+
+**6. Check it, then send these links to your instructor:**
+
+| What | URL |
+|---|---|
+| Replay console and popup, plus the API (`/health`, `/agent/status`, `/metrics`, `/docs`) | `https://<vm-ip>.sslip.io` |
+| Grafana dashboards (view without login) | `https://grafana.<vm-ip>.sslip.io` |
+| MLflow runs and model artifacts | `https://mlflow.<vm-ip>.sslip.io` |
+| Prometheus metrics and alert rules | `https://prometheus.<vm-ip>.sslip.io` |
+| Alertmanager | `https://alertmanager.<vm-ip>.sslip.io` |
+
+The first request to each hostname can take a few seconds while Caddy gets its
+certificate. To follow the logs, run `make cloud-logs`.
+
+**During the week:**
+- **The popup is public.** The first URL anyone submits starts the run, and later
+  attempts are refused until the API restarts.
+- **Prometheus, Alertmanager and MLflow have no login.** Anyone with the links can view
+  them, and MLflow and Alertmanager also allow changes (deleting runs, silencing alerts).
+  Only share the links with your instructor.
+- **Rebooting the VM is safe.** Every service restarts by itself and the evidence volumes
+  are kept. Never run `docker compose down -v`.
+- **Afterwards:** download the evidence first, then delete the VM:
+
+  ```sh
+  docker compose cp api:/evidence ./evidence
+  ```

@@ -5,18 +5,24 @@ import logging
 import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
+from urllib.parse import urlsplit
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
+from src.data.ingestion import parse_dataset, read_records
 from src.logging_config import configure_logging
+from src.model import digest
 from src.operations.metrics import API_LATENCY, API_REQUESTS, refresh_model
 from src.operations.replay import Replay
+from src.operations.simulator import DatasetCentral
 from src.operations.store import Store
 from src.settings import Settings
 
@@ -44,6 +50,7 @@ async def lifespan(app: FastAPI):
     store = Store(app.state.database_path)
     app.state.store = store
     app.state.replay = None
+    app.state.central = None
     try:
         store.initialize()
     except (OSError, sqlite3.Error):
@@ -87,11 +94,66 @@ async def observe_request(request: Request, call_next):
             API_LATENCY.labels(route, method).observe(perf_counter() - started)
 
 
-class Connection(BaseModel):
-    market_api_url: str
-    market_api_token: str
-    session_id: str
-    roll_no: str = ""
+class Target(BaseModel):
+    url: str  # a dataset (CSV/JSON of daily OHLCV bars) or the live market API base URL
+
+
+def shown(url):
+    """URL without query or fragment, so signed-link secrets never reach logs or the page."""
+    parts = urlsplit(url)
+    return parts._replace(query="", fragment="").geturl() if parts.scheme else url
+
+
+def load_dataset(url, limit=50 * 2**20):
+    """Records from a dataset URL or a file path in the container; None if not a dataset."""
+    if not url.lower().startswith(("http://", "https://")):
+        try:
+            path = Path(url)
+            if path.is_file() and path.stat().st_size <= limit:
+                return parse_dataset(path.read_bytes())
+        except OSError:
+            pass
+        raise ValueError("Enter an http(s) URL, or the path of a file the service can read "
+                         "(the repository's dataset/ folder is /data in Docker)")
+    try:
+        with httpx.stream("GET", url, follow_redirects=True, timeout=30) as response:
+            if response.status_code != 200:
+                return None
+            data = bytearray()
+            for chunk in response.iter_bytes():
+                data += chunk
+                if len(data) > limit:
+                    raise ValueError("The dataset is larger than 50 MB")
+    except httpx.HTTPError:
+        return None
+    return parse_dataset(bytes(data))
+
+
+def dataset_session(state, url, records):
+    """Run the dataset through the replay workflow via the in-process API simulator."""
+    base = state.settings
+    try:
+        history_through = max(r["date"] for r in read_records(base.dataset_path))
+    except (OSError, ValueError):
+        history_through = None
+    sha = digest(json.dumps(records, sort_keys=True, default=str).encode())
+    root = base.evidence_path
+    central = DatasetCentral(records, f"dataset-{sha[:12]}", history_through,
+                             ready=lambda: (root / "model-manifest.json").exists())
+    state.central = central
+    settings = replace(base, data_mode="replay", roll_no=base.roll_no or "local",
+                       session_id=central.session_id, market_api_url=shown(url),
+                       market_api_token="", poll_seconds=0.05)
+    return settings, central.client()
+
+
+def market_api_session(url):
+    """The live instructor API: credentials and session come from the private .env."""
+    try:
+        return Settings.from_env({**os.environ, "DATA_MODE": "replay", "MARKET_API_URL": url})
+    except ValueError as exc:
+        raise ValueError(f"{shown(url)} did not return a CSV or JSON dataset of daily bars, so it "
+                         f"was treated as the live market API. {exc} (set in .env).") from None
 
 
 @app.get("/", include_in_schema=False)
@@ -101,32 +163,41 @@ def console():
 
 @app.get("/connection")
 def connection(request: Request):
-    """Current replay connection; the token is never returned."""
-    settings, running = request.app.state.settings, request.app.state.replay is not None
+    """What the listener is connected to; tokens and URL queries are never returned."""
+    state = request.app.state
+    settings, central = state.settings, state.central
+    running = state.replay is not None
     return {"connected": running, "data_mode": settings.data_mode, "roll_no": settings.roll_no,
-            "session_id": settings.session_id, "market_api_url": settings.market_api_url or None}
+            "session_id": settings.session_id, "url": shown(settings.market_api_url) or None,
+            "source": "dataset" if central else "market_api" if running else None,
+            "events_total": central.total if central else None,
+            "events_done": central.done if central else None}
 
 
 @app.post("/connect", status_code=201)
-def connect(body: Connection, request: Request):
-    """Start the replay listener against a live market API entered at runtime.
+def connect(body: Target, request: Request):
+    """Start the replay listener on the URL entered in the console popup.
 
-    Only connection settings change; decision criteria stay the frozen Policy() defaults.
+    A dataset is replayed day by day through the full workflow by an in-process simulator
+    of the instructor API; any other URL is the live market API, with credentials from .env.
+    Only the data source changes: decision criteria stay the frozen Policy() defaults.
     One connection per process: a running listener is never replaced.
     """
     state = request.app.state
+    url = body.url.strip()
     with CONNECT_LOCK:
         if state.replay is not None:
             raise HTTPException(409, "A replay listener is already running")
-        env = {**os.environ, "DATA_MODE": "replay", "MARKET_API_URL": body.market_api_url,
-               "MARKET_API_TOKEN": body.market_api_token, "SESSION_ID": body.session_id,
-               "ROLL_NO": body.roll_no.strip() or state.settings.roll_no}
         try:
-            settings = Settings.from_env(env)
+            records = load_dataset(url)
+            if records is not None:
+                settings, client = dataset_session(state, url, records)
+            else:
+                settings, client = market_api_session(url), None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         state.settings = settings
-        state.replay = Replay(settings, state.store)
+        state.replay = Replay(settings, state.store, client=client)
         state.replay.start()
     logger.info("Replay listener connected for session %s", settings.session_id)
     return connection(request)

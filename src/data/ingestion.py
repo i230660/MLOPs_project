@@ -1,6 +1,8 @@
 """Read and validate historical OHLCV data."""
 
 import csv
+import io
+import json
 import math
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -115,19 +117,54 @@ def clean(records, source):
     return bars, rejected
 
 
+def _csv_records(file, symbol):
+    reader = csv.DictReader(file)
+    columns = set(reader.fieldnames or [])
+    if not {"date", *OHLCV} <= columns:
+        raise ValueError("CSV needs date, open, high, low, close and volume columns")
+    return [{k: row[k] for k in ("date", *OHLCV)} for row in reader
+            if "Name" not in columns or row["Name"] == symbol]
+
+
 def read_records(path, symbol="NVDA"):
     """Raw rows of a local OHLCV CSV: a six-column snapshot or the multi-stock file with Name."""
     path = Path(path)
     with open(path, encoding="utf-8-sig", newline="") as file:
-        reader = csv.DictReader(file)
-        columns = set(reader.fieldnames or [])
-        if not {"date", *OHLCV} <= columns:
-            raise ValueError("CSV needs date, open, high, low, close and volume columns")
-        records = [{k: row[k] for k in ("date", *OHLCV)} for row in reader
-                   if "Name" not in columns or row["Name"] == symbol]
+        records = _csv_records(file, symbol)
     if not records:
         raise ValueError(f"No {symbol} rows in {path.name}")
     return records
+
+
+def _number(value):
+    """CSV text to a JSON number; blank, non-numeric or non-finite values become null."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return int(number) if number.is_integer() and "." not in str(value) else number
+
+
+def parse_dataset(data, symbol="NVDA"):
+    """OHLCV records from dataset bytes (CSV, a JSON array, or JSON {"bars": [...]}), or None
+    when the bytes are not an OHLCV dataset. Values are kept as given, never repaired:
+    malformed rows reach validation and are quarantined there."""
+    text = data.decode("utf-8-sig", errors="replace").strip()
+    try:
+        loaded = json.loads(text)
+    except ValueError:
+        try:
+            records = _csv_records(io.StringIO(text), symbol)
+        except (ValueError, csv.Error):
+            return None
+        records = [{"date": r["date"], **{k: _number(r[k]) for k in OHLCV}} for r in records]
+    else:
+        records = loaded.get("bars") if isinstance(loaded, dict) else loaded
+        if not isinstance(records, list) or not all(isinstance(r, dict) and "date" in r for r in records):
+            return None
+    return records or None
 
 
 def load_offline(path, symbol="NVDA"):

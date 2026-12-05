@@ -1,4 +1,5 @@
 import json
+import time
 from dataclasses import replace
 from datetime import timedelta
 
@@ -546,37 +547,51 @@ def test_drift_episode_requests_retraining_once_per_new_alert(contract):
                         ("evt-0005", "QUEUED", "evt-0005")]
 
 
-def test_console_connects_once_without_exposing_the_token(monkeypatch, tmp_path):
-    started = []
+def write_csv(path, bars):
+    with open(path, "w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=list(bars[0]))
+        writer.writeheader()
+        writer.writerows(bars)
 
-    class Listener:
-        state = "WAITING"
 
-        def __init__(self, settings, store):
-            self.settings = settings
-
-        def start(self):
-            started.append(self.settings)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr("src.api.Replay", Listener)
-    for name, value in dict(DATA_MODE="offline", ROLL_NO="0012", EVIDENCE_PATH=str(tmp_path)).items():
+def test_console_runs_a_dataset_url_through_the_full_replay(monkeypatch, tmp_path):
+    bars = market(900)
+    write_csv(tmp_path / "dev.csv", bars[:880])
+    write_csv(tmp_path / "replay.csv", bars[860:])            # overlaps development history
+    evidence = tmp_path / "evidence"
+    install(evidence, rows_of(bars[:880]), Constant(0.6), policy=Policy())
+    for name, value in dict(DATA_MODE="offline", ROLL_NO="0012", EVIDENCE_PATH=str(evidence),
+                            DATASET_PATH=str(tmp_path / "dev.csv")).items():
         monkeypatch.setenv(name, value)
-    monkeypatch.delenv("MARKET_API_TOKEN", raising=False)
-    body = dict(market_api_url="https://replay.test/", market_api_token="secret-token", session_id="demo")
     with TestClient(app) as client:
         assert "<dialog" in client.get("/").text
         assert client.get("/connection").json()["connected"] is False
-        assert client.post("/connect", json=dict(body, market_api_url="https://replay.test/v1")).status_code == 422
-        assert client.post("/connect", json=dict(body, market_api_token="")).status_code == 422
-        response = client.post("/connect", json=body)
-        assert response.status_code == 201 and "secret-token" not in response.text
-        assert response.json() == {"connected": True, "data_mode": "replay", "roll_no": "0012",
-                                   "session_id": "demo", "market_api_url": "https://replay.test"}
-        assert client.post("/connect", json=body).status_code == 409   # never replaced
-        assert client.get("/agent/status").json()["state"] == "WAITING"
-        assert client.get("/performance").json()["accepted"] == 0
-    [settings] = started
-    assert (settings.data_mode, settings.market_api_token, settings.session_id) == ("replay", "secret-token", "demo")
+        assert client.post("/connect", json={"url": "not a url"}).status_code == 422
+        started = client.post("/connect", json={"url": str(tmp_path / "replay.csv")})
+        assert started.status_code == 201
+        info = started.json()
+        assert (info["source"], info["events_total"]) == ("dataset", 19)  # days 880..898
+        assert client.post("/connect", json={"url": str(tmp_path / "replay.csv")}).status_code == 409
+        for _ in range(1200):                                   # settled once FINISHED is handled
+            performance = client.get("/performance").json()
+            if performance["settled"] == 19:
+                break
+            time.sleep(.05)
+        assert client.get("/agent/status").json()["state"] == "FINISHED"
+        assert client.get("/connection").json()["events_done"] == 19
+        assert (performance["accepted"], performance["predicted"], performance["settled"]) == (19, 19, 19)
+        latest = client.get("/prediction/latest").json()
+        assert (latest["as_of"], latest["target_date"]) == (bars[898]["date"], bars[899]["date"])
+        assert latest["probability_up"] == 0.6 and latest["roll_no"] == "0012"
+
+
+def test_console_url_that_is_not_a_dataset_needs_env_credentials(monkeypatch, tmp_path):
+    monkeypatch.setattr("src.api.load_dataset", lambda url: None)
+    for name, value in dict(DATA_MODE="offline", ROLL_NO="0012", EVIDENCE_PATH=str(tmp_path)).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MARKET_API_TOKEN", raising=False)
+    monkeypatch.delenv("SESSION_ID", raising=False)
+    with TestClient(app) as client:
+        response = client.post("/connect", json={"url": "https://replay.test/?sig=secret"})
+        assert response.status_code == 422 and "MARKET_API_TOKEN" in response.json()["detail"]
+        assert "secret" not in response.text and client.get("/connection").json()["connected"] is False

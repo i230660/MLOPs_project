@@ -300,7 +300,7 @@ class Replay:
         """WAITING: keep the warm-up snapshot once, then make sure a model will serve."""
         if not self.warmed:
             bars = self.bars(session)
-            if isinstance(bars, list):
+            if isinstance(bars, list) and bars:
                 self.store.upsert_bars(bars, "replay:warm-up")
             self.warmed = True
         self.ensure_model()

@@ -1,0 +1,21 @@
+# One HTTPS hostname per service. With PUBLIC_HOST=<vm-ip>.sslip.io every name below
+# resolves to the VM without buying a domain, and Caddy obtains the certificates.
+{$PUBLIC_HOST} {
+	reverse_proxy api:8000
+}
+
+grafana.{$PUBLIC_HOST} {
+	reverse_proxy grafana:3000
+}
+
+mlflow.{$PUBLIC_HOST} {
+	reverse_proxy mlflow:5000
+}
+
+prometheus.{$PUBLIC_HOST} {
+	reverse_proxy prometheus:9090
+}
+
+alertmanager.{$PUBLIC_HOST} {
+	reverse_proxy alertmanager:9093
+}

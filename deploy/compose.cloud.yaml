@@ -1,0 +1,35 @@
+# Cloud override: `docker compose -f compose.yaml -f deploy/compose.cloud.yaml up --build -d`
+# Adds Caddy as the only public entry point (HTTPS on 80/443, certificates automatic) and
+# restarts every service after a crash or VM reboot. Service ports stay bound to 127.0.0.1.
+services:
+  caddy:
+    image: caddy:2.10
+    restart: unless-stopped
+    environment:
+      PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST in .env, e.g. 203.0.113.5.sslip.io}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [api, grafana, mlflow, prometheus, alertmanager]
+
+  api:
+    restart: unless-stopped
+  mlflow:
+    restart: unless-stopped
+  prometheus:
+    restart: unless-stopped
+  alertmanager:
+    restart: unless-stopped
+  grafana:
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set a non-default GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SERVER_ROOT_URL: https://grafana.${PUBLIC_HOST}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"      # dashboards viewable without an account
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+
+volumes:
+  caddy_data:

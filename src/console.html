@@ -39,28 +39,21 @@
   <h1>NVDA Market Intelligence: replay console</h1>
   <div>
     <span id="link" class="pill">Checking…</span>
-    <button id="open" type="button">Connect to live API</button>
+    <button id="open" type="button">Enter URL</button>
   </div>
 </header>
 
 <dialog id="connect" aria-labelledby="connect-title">
   <form id="form">
-    <h2 id="connect-title" style="margin-top:0">Connect to the live market API</h2>
-    <p class="hint">The agent starts polling as soon as you connect, then fetches, validates, checks drift, predicts and submits each event automatically. The decision criteria are frozen in the code; only the connection details below are configurable.</p>
-    <label for="url">Live API URL</label>
-    <input id="url" name="market_api_url" type="url" required placeholder="https://instructor-host.example" autocomplete="url">
-    <p class="hint">Base URL without <span class="mono">/v1</span>.</p>
-    <label for="token">Bearer token</label>
-    <input id="token" name="market_api_token" type="password" required autocomplete="off">
-    <p class="hint">Kept in server memory only; never shown, logged or written to evidence.</p>
-    <label for="session">Session ID</label>
-    <input id="session" name="session_id" required autocomplete="off">
-    <label for="roll">Roll number</label>
-    <input id="roll" name="roll_no" required autocomplete="off">
+    <h2 id="connect-title" style="margin-top:0">Run the agent</h2>
+    <label for="url">URL</label>
+    <input id="url" name="url" type="text" inputmode="url" required autofocus
+           placeholder="https://…/nvda.csv" autocomplete="url">
+    <p class="hint">A dataset of daily NVDA bars (CSV with date, open, high, low, close, volume, or JSON) is replayed day by day: the agent fetches, validates, checks drift, predicts, submits and retrains automatically, and the results appear on this page. The live market API URL also works; its credentials come from <span class="mono">.env</span>.</p>
     <p id="error" role="alert"></p>
     <div class="actions">
       <button type="button" id="cancel">Cancel</button>
-      <button type="submit" class="primary" id="submit">Connect and start</button>
+      <button type="submit" class="primary" id="submit">Run</button>
     </div>
   </form>
 </dialog>
@@ -124,10 +117,10 @@ async function refresh() {
       .map((p) => get(p).catch(() => null)));
   if (conn) {
     connected = conn.connected;
-    $("link").textContent = connected ? `Connected · ${conn.market_api_url} · session ${conn.session_id}` : "Not connected";
+    const progress = conn.source === "dataset" ? ` · ${conn.events_done} of ${conn.events_total} days` : "";
+    $("link").textContent = connected ? `${conn.url}${progress}` : "Not running";
     $("link").className = "pill " + (connected ? "ok" : "warn");
     $("open").disabled = connected;
-    if (!$("roll").value && conn.roll_no) $("roll").value = conn.roll_no;
   } else {
     $("link").textContent = "Service unreachable"; $("link").className = "pill bad";
   }
@@ -176,7 +169,6 @@ $("form").onsubmit = async (ev) => {
     const r = await fetch("/connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : `Connection failed (HTTP ${r.status})`);
-    $("token").value = "";
     dialog.close();
     refresh();
   } catch (err) {
