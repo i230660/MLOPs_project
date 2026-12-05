@@ -14,7 +14,8 @@ if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
         title: '{{ .Status | toUpper }} {{ .CommonLabels.alertname }} ({{ .CommonLabels.severity }})'
         text: |-
           {{ range .Alerts -}}
-          {{ .Annotations.summary }}
+          {{ .Annotations.summary }}{{ with .Labels.feature }} ({{ . }}){{ end }}
+          {{ with .Labels.instance }}Instance: {{ . }}{{ end }}
           Measured value: {{ .Annotations.value }}
           Started (UTC): {{ .StartsAt.Format "2006-01-02T15:04:05Z07:00" }}
           {{ end }}

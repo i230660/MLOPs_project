@@ -1,39 +1,13 @@
-"""Causal features and next-session label alignment.
-
-features()/labeled() are the original set used by src.model.train;
-build_dataset() is the assignment pipeline below.
-"""
+"""Causal features and next-session label alignment."""
 
 import math
 
 import numpy as np
 
-
-def features(bars):
-    close = np.log([row["close"] for row in bars])
-    volume = np.array([math.log1p(row["volume"]) for row in bars])
-    result = []
-    for i in range(10, len(bars)):
-        row = bars[i]
-        returns = np.diff(close[i-10:i+1])
-        result.append([returns[-1], close[i]-close[i-5], returns.std(),
-                       math.log(row["high"])-math.log(row["low"]),
-                       math.log(row["close"])-math.log(row["open"]),
-                       volume[i]-volume[i-10:i].mean()])
-    return np.asarray(result).reshape(-1, 6)
-
-
-def labeled(bars):
-    x = features(bars)
-    y = np.array([int(b["close"] > a["close"]) for a, b in zip(bars[10:], bars[11:])])
-    return x[:-1], y
-
-
-# ---------------------------------------------------------------------------
-# Assignment feature pipeline. Row t uses closes/volumes from sessions <= t only.
-
-FEATURES = ("ret_1d", "ret_5d", "ret_10d", "ma_5", "ma_20",
-            "vol_5", "vol_20", "rsi_14", "volume_chg_1d", "volume_chg_5d")
+# Row t uses sessions <= t only. Every feature is unitless (no price levels), so an uptrend
+# alone does not move it outside the reference range.
+FEATURES = ("ret_1d", "ret_5d", "ret_10d", "vol_5", "vol_20", "hl_range", "close_pos",
+            "gap", "volume_z", "rsi_14")
 WARMUP = 20  # sessions of history before every feature is defined (vol_20 needs 21 closes)
 
 
@@ -70,27 +44,34 @@ def build_dataset(bars):
     target = 1 if the next session's close is higher than this close, else 0;
     None for the last session or when either session is invalid.
     """
-    close = np.array([b["close"] for b in bars], dtype=float)
-    volume = np.array([b["volume"] for b in bars], dtype=float)
-    ret_1d = _change(close, _lag(close, 1))
-    delta = close - _lag(close, 1)
+    def col(key):
+        return np.array([b[key] for b in bars], dtype=float)
+
+    opening, high, low, close, volume = (col(k) for k in ("open", "high", "low", "close", "volume"))
+    prev_close = _lag(close, 1)
+    ret_1d = _change(close, prev_close)
+    delta = close - prev_close
     gain, loss = np.clip(delta, 0, None), np.clip(-delta, 0, None)  # NaN stays NaN
     avg_gain, avg_loss = _trailing(gain, 14, np.mean), _trailing(loss, 14, np.mean)
     with np.errstate(divide="ignore", invalid="ignore"):
         rsi = 100 * avg_gain / (avg_gain + avg_loss)
+        hl_range = (high - low) / close
+        close_pos = np.where(high > low, (close - low) / (high - low), 0.5)  # flat bar: middle
+        log_volume = np.where(volume > 0, np.log(volume), np.nan)        # zero volume: undefined
     rsi = np.where(avg_gain + avg_loss == 0, 50.0, rsi)  # flat window: neutral
+    volume_mean, volume_std = _trailing(log_volume, 20, np.mean), _trailing(log_volume, 20, _std)
 
     columns = {
         "ret_1d": ret_1d,
         "ret_5d": _change(close, _lag(close, 5)),
         "ret_10d": _change(close, _lag(close, 10)),
-        "ma_5": _trailing(close, 5, np.mean),
-        "ma_20": _trailing(close, 20, np.mean),
-        "vol_5": _trailing(ret_1d, 5, _std),
+        "vol_5": _trailing(ret_1d, 5, _std),     # std of 1-day returns: unitless
         "vol_20": _trailing(ret_1d, 20, _std),
+        "hl_range": hl_range,
+        "close_pos": np.where(np.isnan(hl_range), np.nan, close_pos),
+        "gap": _change(opening, prev_close),
+        "volume_z": np.where(volume_std > 0, (log_volume - volume_mean) / np.where(volume_std > 0, volume_std, 1), np.nan),
         "rsi_14": rsi,
-        "volume_chg_1d": _change(volume, _lag(volume, 1)),
-        "volume_chg_5d": _change(volume, _lag(volume, 5)),
     }
 
     rows = []

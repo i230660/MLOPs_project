@@ -28,7 +28,7 @@ jobs:
       - name: Build and smoke-test the deployment
         run: |
           docker compose build api
-          docker compose up -d --wait --wait-timeout 180
+          docker compose up -d --wait --wait-timeout 300
           curl --fail --silent --show-error http://127.0.0.1:8000/health
           curl --fail --silent --show-error http://127.0.0.1:8000/metrics | grep nvda_model_available
           curl --fail --silent --show-error http://127.0.0.1:9090/api/v1/rules | grep NvdaPsiCritical

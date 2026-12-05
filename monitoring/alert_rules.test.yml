@@ -42,3 +42,48 @@ tests:
             exp_annotations:
               summary: No valid serving model artifact is available
               value: '0'
+  - interval: 15s
+    input_series:
+      - series: 'nvda_feature_psi{feature="ret_1d",instance="api:8000"}'
+        values: '0.20+0x10'
+      - series: 'nvda_rolling_brier{instance="api:8000"}'
+        values: '0.25+0x10'
+      - series: 'up{job="ml-api",instance="api:8000"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NvdaPsiWarning
+        exp_alerts:
+          - exp_labels:
+              feature: ret_1d
+              instance: api:8000
+              severity: warning
+              family: psi
+            exp_annotations:
+              summary: Feature PSI exceeds warning threshold
+              value: '0.2'
+      - eval_time: 2m
+        alertname: NvdaPsiCritical
+      - eval_time: 2m
+        alertname: NvdaBrierWarning
+        exp_alerts:
+          - exp_labels:
+              instance: api:8000
+              severity: warning
+              family: brier
+            exp_annotations:
+              summary: Rolling Brier exceeds warning threshold
+              value: '0.25'
+      - eval_time: 2m
+        alertname: NvdaBrierCritical
+      - eval_time: 2m
+        alertname: NvdaApiUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: ml-api
+              instance: api:8000
+              severity: critical
+              family: api
+            exp_annotations:
+              summary: Prometheus cannot scrape the FastAPI application
+              value: '0'

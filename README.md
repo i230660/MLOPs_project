@@ -34,12 +34,12 @@ before training. Set DATASET_PATH to that six-column snapshot.
 | --- | --- |
 | src/api.py | FastAPI entry point and health check |
 | src/settings.py | Runtime configuration and validation |
-| src/policy.py | Source-controlled training defaults |
+| src/policy.py | Drift, retraining and promotion thresholds (POLICY_* env overrides) |
 | src/logging_config.py | UTC application diagnostics |
-| src/data/ | Existing CSV validation, causal features, and label alignment |
-| src/ml/ | Holdout evaluation and quality gate, with Random Forest work planned |
-| src/operations/ | Planned deterministic replay agent, SQLite state store, and Prometheus metrics |
-| src/model.py | Existing trainer and artifact handling, with compatible data imports |
+| src/data/ | OHLCV loading and cleaning, causal features, and next-session labels |
+| src/ml/ | Walk-forward model selection, PSI and rolling Brier drift detection |
+| src/operations/ | Deterministic decision agent, retraining and promotion gate, Prometheus metrics; SQLite state store planned |
+| src/model.py | Candidate training, SHA-256 addressed artifacts and the serving manifest |
 | monitoring/ | Prometheus, Grafana provisioning, alert rules, and Alertmanager Slack configuration |
 | .github/workflows/ | Checks, deployment smoke tests, and GHCR publication |
 
@@ -56,7 +56,7 @@ artifacts, Prometheus history, Alertmanager state, and Grafana data.
 
     docker compose config --quiet
     docker compose build api
-    docker compose up -d --wait
+    docker compose up -d --wait --wait-timeout 300
     docker compose ps
     docker compose logs --tail 50 api mlflow prometheus grafana
     docker compose down

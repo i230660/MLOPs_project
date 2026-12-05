@@ -2,11 +2,17 @@ services:
   api:
     image: ${NVDA_IMAGE:-nvda-market-intelligence:local}
     build: .
-    env_file:
-      - path: .env
-        required: false
     environment:
-      SLACK_WEBHOOK_URL: ""
+      ROLL_NO: ${ROLL_NO:-}
+      DATA_MODE: ${DATA_MODE:-offline}
+      DATASET_PATH: ${DATASET_PATH:-/data/nvda.csv}
+      MARKET_API_URL: ${MARKET_API_URL:-}
+      MARKET_API_TOKEN: ${MARKET_API_TOKEN:-}
+      SESSION_ID: ${SESSION_ID:-}
+      POLL_SECONDS: ${POLL_SECONDS:-5}
+      BARS_LIMIT: ${BARS_LIMIT:-750}
+      EVIDENCE_PATH: ${EVIDENCE_PATH:-/evidence}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
     ports:
       - "127.0.0.1:8000:8000"
@@ -18,10 +24,11 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 30s
 
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.22.0
-    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--serve-artifacts", "--artifacts-destination", "/mlflow/artifacts"]
+    command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--serve-artifacts", "--artifacts-destination", "/mlflow/artifacts"]
     ports:
       - "127.0.0.1:5000:5000"
     volumes:
@@ -31,7 +38,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 8
-      start_period: 20s
+      start_period: 180s
 
   prometheus:
     image: prom/prometheus:v3.5.0
@@ -87,6 +94,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+      start_period: 180s
 
 volumes:
   evidence:
