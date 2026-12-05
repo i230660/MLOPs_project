@@ -424,7 +424,9 @@ def test_permanent_errors_are_not_retried(contract, status):
     assert row["terminal"] and row["receipt"] is None                  # never marked accepted
 
 
-def test_lost_response_is_recovered_after_restart_without_a_new_decision(contract):
+def test_lost_response_is_recovered_after_restart_without_a_new_decision(contract, monkeypatch):
+    clock = replay.now()
+    monkeypatch.setattr(replay, "now", lambda: clock)
     central, worker_for, settings, dev_rows = contract
     stub_incumbent(settings, dev_rows)
     central.faults["/v1/predictions"] = ["lost"]
@@ -438,8 +440,10 @@ def test_lost_response_is_recovered_after_restart_without_a_new_decision(contrac
     install(settings.evidence_path, dev_rows, Constant(0.1), policy=Policy())  # new model meanwhile
     central.phase = "CLOSED"
     restarted = worker_for()                                           # restart: identical retry only
-    while not restarted.stop.wait(0.2) and len(central.prediction_posts("evt-0000")) < 2:
-        restarted.tick()                                               # honours the persisted back-off
+    restarted.tick()
+    assert len(central.prediction_posts("evt-0000")) == 1                # persisted back-off
+    clock += timedelta(seconds=2)
+    restarted.tick()
     posts = central.prediction_posts("evt-0000")
     assert len(posts) == 2 and posts[0] == posts[1] and posts[0]["probability_up"] == 0.6
     row = worker_for().store.prediction(("demo", "0012", "evt-0000"))
@@ -511,3 +515,68 @@ def test_evidence_retries_until_cutoff_then_stops(contract):
     worker.deliver_evidence()                                          # past cutoff: returns, sends nothing
     assert late["evidence_id"] not in central.evidence
     assert worker.store.events("demo", "0012", pending=True) == [late]
+
+
+def test_drift_episode_requests_retraining_once_per_new_alert(contract):
+    central, worker_for, settings, dev_rows = contract
+    stub_incumbent(settings, dev_rows)
+    worker = worker_for()
+    worker.prepare()
+    detect = replace(Policy(), psi_warning=0, psi_retrain=0, psi_severe=99)
+    severe = replace(detect, psi_severe=0)
+    clear = replace(Policy(), psi_warning=99, psi_retrain=99, psi_severe=99)
+    for index, policy in enumerate([detect, detect, severe, severe, clear, detect]):
+        worker.policy = policy
+        central.open(index)
+        worker.tick()
+        central.phase = "CLOSED"
+        worker.tick()
+
+    local = jsonl(settings, "agent_events.jsonl")
+    checks = {e["event_id"]: (e["outcome"], e["details"]["episode"]) for e in local if e["action"] == "DRIFT_CHECK"}
+    starts = {event: episode and (episode["start_event_id"], episode["new_alert"])
+              for event, (_, episode) in checks.items()}
+    assert starts == {"evt-0000": ("evt-0000", True), "evt-0001": ("evt-0000", False),
+                      "evt-0002": ("evt-0000", True),                    # escalated to severe
+                      "evt-0003": ("evt-0000", False), "evt-0004": None,  # CLEAR ends the episode
+                      "evt-0005": ("evt-0005", True)}
+    requests = [(e["event_id"], e["outcome"], e["details"]["episode_start_event_id"])
+                for e in local if e["action"] == "RETRAIN_REQUESTED"]
+    assert requests == [("evt-0000", "QUEUED", "evt-0000"), ("evt-0002", "QUEUED", "evt-0000"),
+                        ("evt-0005", "QUEUED", "evt-0005")]
+
+
+def test_console_connects_once_without_exposing_the_token(monkeypatch, tmp_path):
+    started = []
+
+    class Listener:
+        state = "WAITING"
+
+        def __init__(self, settings, store):
+            self.settings = settings
+
+        def start(self):
+            started.append(self.settings)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("src.api.Replay", Listener)
+    for name, value in dict(DATA_MODE="offline", ROLL_NO="0012", EVIDENCE_PATH=str(tmp_path)).items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("MARKET_API_TOKEN", raising=False)
+    body = dict(market_api_url="https://replay.test/", market_api_token="secret-token", session_id="demo")
+    with TestClient(app) as client:
+        assert "<dialog" in client.get("/").text
+        assert client.get("/connection").json()["connected"] is False
+        assert client.post("/connect", json=dict(body, market_api_url="https://replay.test/v1")).status_code == 422
+        assert client.post("/connect", json=dict(body, market_api_token="")).status_code == 422
+        response = client.post("/connect", json=body)
+        assert response.status_code == 201 and "secret-token" not in response.text
+        assert response.json() == {"connected": True, "data_mode": "replay", "roll_no": "0012",
+                                   "session_id": "demo", "market_api_url": "https://replay.test"}
+        assert client.post("/connect", json=body).status_code == 409   # never replaced
+        assert client.get("/agent/status").json()["state"] == "WAITING"
+        assert client.get("/performance").json()["accepted"] == 0
+    [settings] = started
+    assert (settings.data_mode, settings.market_api_token, settings.session_id) == ("replay", "secret-token", "demo")

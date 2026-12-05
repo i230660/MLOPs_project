@@ -9,6 +9,12 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      DATA_MODE: offline
+      SLACK_WEBHOOK_URL: ""
+      GRAFANA_ADMIN_USER: admin
+      GRAFANA_ADMIN_PASSWORD: admin
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,12 +32,13 @@ jobs:
           docker compose run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/nvda/alertmanager.yml
           docker compose run --rm --no-deps -e SLACK_WEBHOOK_URL=https://example.invalid/test alertmanager --check-config
       - name: Build and smoke-test the deployment
+        env:
+          MLFLOW_TRACKING_URI: http://mlflow:5000
         run: |
           docker compose build api
-          docker compose up -d --wait --wait-timeout 300
-          curl --fail --silent --show-error http://127.0.0.1:8000/health
-          curl --fail --silent --show-error http://127.0.0.1:8000/metrics | grep nvda_model_available
-          curl --fail --silent --show-error http://127.0.0.1:9090/api/v1/rules | grep NvdaPsiCritical
+          docker compose up -d --no-build --wait --wait-timeout 300
+          python tests/compose_smoke.py
+          docker compose exec -T api python -c "import os; from pathlib import Path; assert (Path(os.environ['EVIDENCE_PATH']) / 'state.sqlite3').is_file()"
       - name: Stop deployment
         if: always()
         run: docker compose down

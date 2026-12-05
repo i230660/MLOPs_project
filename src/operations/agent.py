@@ -74,7 +74,7 @@ def decide(records, incumbent, history, policy, session_id="local", as_of=None):
         (psi["max"] >= policy.psi_severe, "PSI_SEVERE", True),
         (b is not None and b >= policy.brier_severe, "BRIER_SEVERE", True),
         (psi["max"] >= policy.psi_retrain, "PSI_RETRAIN", False),
-        (b is not None and b >= policy.brier_retrain, "BRIER_RETRAIN", False),
+        (brier["skill_exceeded"], "BRIER_SKILL", False),
         (brier["excess_exceeded"], "BRIER_EXCESS", False),
     ]
     decision["triggers"] = [code for hit, code, _ in rules if hit]

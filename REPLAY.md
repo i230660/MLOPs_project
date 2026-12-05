@@ -47,6 +47,25 @@ make up          # docker compose up --build -d
 make logs        # docker compose logs -f api
 ```
 
+Open **http://localhost:8000**. The replay console opens a popup. Enter the **live API
+URL** (base URL without `/v1`), the bearer token, the session ID and the roll number, then
+choose **Connect and start**. The listener starts at once.
+
+The page refreshes every 3 seconds. It shows:
+- agent state, last event, drift flag and last receipt
+- the latest prediction (direction, P(up), reason, model, snapshot hash)
+- coverage, accuracy, balanced accuracy and Brier score
+- the serving model
+- the last 30 agent events
+
+Only connection details can be entered; decision criteria stay frozen in the code. The
+token stays in server memory and is never shown, logged or written to evidence. A second
+connect is refused with HTTP 409.
+
+If the container restarts, the popup appears again: re-enter the details, and the
+listener resumes from the stored evidence. If `.env` already sets `DATA_MODE=replay`
+with credentials, the listener starts by itself and the page only shows the outputs.
+
 Check it is healthy: `curl -s localhost:8000/health`, `curl -s localhost:8000/agent/status`.
 
 ## 4. What happens in each phase
@@ -77,9 +96,16 @@ one is needed. It makes no forecasts.
    its rules in this order and stops at the first one that applies:
    `INVALID_DATA` (latest bar not `as_of`, a gap in the 21-bar feature window, or under
    90% valid rows in the 250-row monitoring window), then `INSUFFICIENT_DATA`, then
-   `MODEL_UNAVAILABLE`, then `DRIFT_UNSAFE` (severe PSI or Brier). Otherwise it predicts
-   with the incumbent. A retrain-level PSI or Brier breach also queues a retraining job.
-   The forecast is still served by the current model.
+   `MODEL_UNAVAILABLE`, then `DRIFT_UNSAFE` (PSI ≥ 1.537 or rolling Brier ≥ 0.30).
+   Otherwise it predicts with the incumbent. A retrain-level trigger does not change the
+   forecast; it is handled as a drift episode:
+   - `PSI_RETRAIN`: PSI ≥ 1.165.
+   - `BRIER_SKILL`: significantly worse than the 60-label base-rate forecast.
+   - `BRIER_EXCESS`: validation Brier + 0.05 or more.
+
+   The first detection of an episode, and its first severe check, is a new alert and
+   queues retraining at once. While the episode continues, it retries only after 20 new
+   labels and only if no job is queued.
 7. The payload is written to SQLite **before** `POST /v1/predictions`. It includes the
    model SHA-256 and the canonical snapshot SHA-256 (`null` if the snapshot cannot be
    hashed).
@@ -88,14 +114,15 @@ one is needed. It makes no forecasts.
    - `408`, `429`, `5xx` or a timeout: the identical bytes are retried after
      `Retry-After` or back-off, until the event deadline.
    - `401`, `403`, `409` or `422`: terminal, never retried.
-9. Every step is also recorded as an agent event (FETCH, VALIDATE, DECIDE, SUBMIT,
-   RETRAIN, PROMOTE/REJECT, ERROR). A separate thread posts these to
+9. Every step is also recorded as an agent event (FETCH, VALIDATE, DRIFT_CHECK,
+   RETRAIN_REQUESTED, TRAIN, QUALITY_CHECK, PROMOTE/REJECT, PREDICT/ABSTAIN, SUBMIT,
+   ERROR). A separate thread posts these to
    `/v1/agent-events`. Each event is at most 64 KiB, and events are sent in order with
    the same retry rules.
 
 **Retraining** runs in a background worker and never blocks a forecast. It needs at
-least 100 labelled rows. A cooldown of 20 matured labels applies, which severe drift
-bypasses. Training only ever uses data up to the current `as_of`. The candidate is
+least 100 labelled rows. If there are too few, it records `RETRAIN_REQUESTED BLOCKED`
+and resumes on its own once enough labels exist. Training only ever uses data up to the current `as_of`. The candidate is
 promoted only if it passes all of these checks on the same 100-row holdout as the
 incumbent:
 - the data is valid
@@ -158,4 +185,30 @@ docker compose exec api sh -c 'wc -l /evidence/*.jsonl'
 
 MLflow runs are at http://localhost:5000, Grafana at http://localhost:3000 and
 Prometheus alerts at http://localhost:9090/alerts. The PSI alerts use the same
-calibrated thresholds as the agent: warning ≥ 0.862, critical ≥ 1.262.
+calibrated thresholds as the agent: warning ≥ 1.165, critical ≥ 1.537.
+
+## 8. Model API on Modal
+
+[modal_app.py](modal_app.py) hosts **only the model** on [Modal](https://modal.com). The
+replay agent and its popup always run from the repository with Docker Compose.
+
+At image build, Modal trains and gates the model from the development CSV with the same
+command as `make train`. The build fails if the model does not pass the gate. The hosted
+app is stateless: no replay listener, console, database or credentials.
+
+```sh
+pip install modal                      # once
+python -m modal setup                  # once: signs this machine in to your Modal account
+python -m modal deploy modal_app.py    # prints https://<workspace>--nvda-model-api-web.modal.run
+```
+
+| Endpoint | Returns |
+|---|---|
+| `GET /health` | `{"status": "ok", "model_available": true}` |
+| `GET /model` | the serving manifest: version, SHA-256, trained_through, validation metrics, spec |
+| `POST /predict` | the agent's decision for `{"bars": [...], "as_of": "YYYY-MM-DD"}`, either `PREDICTED` with direction and `probability_up`, or `ABSTAINED` with a reason code, plus PSI drift and quarantined rows |
+| `GET /docs` | interactive OpenAPI page for trying the endpoints |
+
+`/predict` runs the same validation, drift and abstention rules as the replay, and needs
+about 271 daily bars to predict. With fewer it abstains with `INSUFFICIENT_DATA`. The app
+scales to zero when idle, so the first call after a pause takes a few seconds.

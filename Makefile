@@ -12,7 +12,7 @@ logs:
 	docker compose logs -f api
 
 test:
-	docker compose run --rm --no-deps api python -m pytest -q
+	docker compose run --rm --no-deps -e DATA_MODE=offline -e MLFLOW_TRACKING_URI= api python -m pytest -q
 
 # Offline: train and gate a model on the development CSV (DATASET_PATH).
 train:

@@ -2,13 +2,16 @@
 
 import json
 import logging
+import os
 import sqlite3
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from threading import Lock
 from time import perf_counter
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
+from pydantic import BaseModel
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from src.logging_config import configure_logging
@@ -19,6 +22,8 @@ from src.settings import Settings
 
 logger = logging.getLogger(__name__)
 HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+CONSOLE = Path(__file__).with_name("console.html")
+CONNECT_LOCK = Lock()
 
 
 def database_ready(path: Path) -> bool:
@@ -80,6 +85,57 @@ async def observe_request(request: Request, call_next):
             method = request.method if request.method in HTTP_METHODS else "OTHER"
             API_REQUESTS.labels(route, method, status).inc()
             API_LATENCY.labels(route, method).observe(perf_counter() - started)
+
+
+class Connection(BaseModel):
+    market_api_url: str
+    market_api_token: str
+    session_id: str
+    roll_no: str = ""
+
+
+@app.get("/", include_in_schema=False)
+def console():
+    return HTMLResponse(CONSOLE.read_text(encoding="utf-8"))
+
+
+@app.get("/connection")
+def connection(request: Request):
+    """Current replay connection; the token is never returned."""
+    settings, running = request.app.state.settings, request.app.state.replay is not None
+    return {"connected": running, "data_mode": settings.data_mode, "roll_no": settings.roll_no,
+            "session_id": settings.session_id, "market_api_url": settings.market_api_url or None}
+
+
+@app.post("/connect", status_code=201)
+def connect(body: Connection, request: Request):
+    """Start the replay listener against a live market API entered at runtime.
+
+    Only connection settings change; decision criteria stay the frozen Policy() defaults.
+    One connection per process: a running listener is never replaced.
+    """
+    state = request.app.state
+    with CONNECT_LOCK:
+        if state.replay is not None:
+            raise HTTPException(409, "A replay listener is already running")
+        env = {**os.environ, "DATA_MODE": "replay", "MARKET_API_URL": body.market_api_url,
+               "MARKET_API_TOKEN": body.market_api_token, "SESSION_ID": body.session_id,
+               "ROLL_NO": body.roll_no.strip() or state.settings.roll_no}
+        try:
+            settings = Settings.from_env(env)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        state.settings = settings
+        state.replay = Replay(settings, state.store)
+        state.replay.start()
+    logger.info("Replay listener connected for session %s", settings.session_id)
+    return connection(request)
+
+
+@app.get("/performance")
+def performance(request: Request):
+    state = request.app.state
+    return state.store.performance(state.settings.session_id, state.settings.roll_no)
 
 
 @app.get("/health")

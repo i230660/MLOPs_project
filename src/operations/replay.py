@@ -233,33 +233,59 @@ class Replay:
                 "rule": f"INVALID_DATA if the as_of bar or any of the last 21 sessions is invalid, "
                         f"or under {self.policy.min_valid_share:.0%} of the last "
                         f"{self.policy.psi_monitor_rows} sessions are valid"})
-        drift = {"psi": decision.get("psi"), "brier": decision.get("brier"),
-                 "psi_threshold": self.policy.psi_retrain, "brier_threshold": self.policy.brier_retrain,
-                 "psi_window": self.policy.psi_monitor_rows, "brier_window": self.policy.brier_window,
-                 "triggers": decision.get("triggers", [])}
         detected = bool(decision.get("retrain"))
+        episode = self.episode(event, version, decision) if detected else None
+        drift = {"psi": decision.get("psi"), "brier": decision.get("brier"),
+                 "psi_threshold": self.policy.psi_retrain, "psi_severe": self.policy.psi_severe,
+                 "brier_skill_z": self.policy.brier_skill_z, "brier_max_excess": self.policy.brier_max_excess,
+                 "brier_severe": self.policy.brier_severe, "psi_window": self.policy.psi_monitor_rows,
+                 "brier_window": self.policy.brier_window, "triggers": decision.get("triggers", []),
+                 "episode": episode}
         trace = self.event(event, "DRIFT_CHECK", "DETECTED" if detected else (
             "CLEAR" if drift["psi"] is not None else "NOT_EVALUATED"), version, drift)
         payload = prediction_payload(self.settings, session, decision, manifest, sha)
         row = self.store.reserve(payload, session["deadline_utc"], source_close)
         blocked = self.store.blocked_retrain(self.session_id, self.roll_no)
-        if rows and (detected or blocked):
+        request = detected and episode["new_alert"]
+        if rows and detected and not request:
+            # Ongoing episode: retry only after retrain_cooldown new labels and with nothing queued.
+            _, _, labelled = training_arrays(rows)
+            last = self.store.last_training_cutoff(self.session_id, self.roll_no)
+            fresh = len(labelled) if last is None else sum(d > last for d in labelled)
+            request = (fresh >= self.policy.retrain_cooldown
+                       and not self.store.pending_training(self.session_id, self.roll_no))
+        if rows and (request or blocked):
             training_rows = rows  # store history through as_of, quarantined rows left as gaps
             _, y, dates = training_arrays(training_rows)
             ready = (len(complete_rows(training_rows)) >= self.policy.psi_reference_rows
                      and len(y) >= max(self.policy.retrain_min_labelled, self.policy.holdout_rows + 2))
-            trigger = trace["evidence_id"] if detected else blocked["details"]["trigger_evidence_id"]
+            new_alert = not request or episode["new_alert"]  # a blocked request resumes as new
+            trigger = trace["evidence_id"] if request else blocked["details"]["trigger_evidence_id"]
             details = {"trigger_evidence_id": trigger,
                        "data_sha256": digest(json.dumps(records, sort_keys=True, default=str).encode()),
                        "label_cutoff": next((r["target_date"] for r in reversed(training_rows)
                                              if dates and r["date"] == dates[-1]), None)}
-            job = {"event": event, "decision": dict(decision, retrain=True),
+            if episode:
+                details["episode_start_event_id"] = episode["start_event_id"]
+            job = {"event": event, "decision": dict(decision, retrain=True, new_alert=new_alert),
                    "rows": training_rows} if ready else None
             self.event(event, "RETRAIN_REQUESTED", "QUEUED" if ready else "BLOCKED", version, details, job)
         self.event(event, "PREDICT" if payload["status"] == "PREDICTED" else "ABSTAIN",
                    payload["reason_code"], version)
         self.submit(row, deadline)
         PREDICTION_LATENCY.observe(monotonic() - started)
+
+    def episode(self, event, version, decision):
+        """A drift episode is a run of DETECTED checks under one serving model; it ends at a
+        CLEAR check or a model change (checks on invalid data neither extend nor end it).
+        Its first check is a new actionable alert, and so is its first severe check."""
+        prev = self.store.last_event(self.session_id, self.roll_no, "DRIFT_CHECK", "NOT_EVALUATED")
+        last = (prev or {}).get("details", {}).get("episode")
+        if not last or prev["outcome"] != "DETECTED" or prev["model_version"] != version:
+            return {"start_event_id": event, "new_alert": True, "severe": decision["severe"]}
+        return {"start_event_id": last["start_event_id"],
+                "new_alert": decision["severe"] and not last["severe"],
+                "severe": last["severe"] or decision["severe"]}
 
     def prepare(self):
         """Load development history into the bar store (never over replay bars)."""

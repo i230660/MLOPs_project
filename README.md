@@ -61,7 +61,10 @@ artifacts, Prometheus history, Alertmanager state, and Grafana data.
     docker compose logs --tail 50 api mlflow prometheus grafana
     docker compose down
 
-All services run on CPU. FastAPI writes its SQLite database to
+All services run on CPU. To run a second local stack without port conflicts,
+set NVDA_API_PORT, NVDA_MLFLOW_PORT, NVDA_PROMETHEUS_PORT,
+NVDA_ALERTMANAGER_PORT and NVDA_GRAFANA_PORT to unused host ports. These
+settings leave container ports and service-to-service URLs unchanged. FastAPI writes its SQLite database to
 /evidence/state.sqlite3. MLflow uses its own SQLite database and proxied artifact
 storage in the MLflow volume. Startup checks use process health. API /ready
 returns 503 until a serving model manifest and its hash-verified artifact are

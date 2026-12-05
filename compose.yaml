@@ -2,6 +2,12 @@ services:
   api:
     image: ${NVDA_IMAGE:-nvda-market-intelligence:local}
     build: .
+    init: true
+    stop_grace_period: 30s
+    depends_on:
+      mlflow:
+        condition: service_healthy
+        required: false
     environment:
       ROLL_NO: ${ROLL_NO:-}
       DATA_MODE: ${DATA_MODE:-offline}
@@ -15,10 +21,10 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-http://mlflow:5000}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${NVDA_API_PORT:-8000}:8000"
     volumes:
       - ./dataset:/data:ro
-      - evidence:/evidence
+      - "evidence:${EVIDENCE_PATH:-/evidence}"
     healthcheck:
       test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=2).close()"]
       interval: 10s
@@ -30,7 +36,7 @@ services:
     image: ghcr.io/mlflow/mlflow:v2.22.0
     command: ["mlflow", "server", "--host", "0.0.0.0", "--port", "5000", "--workers", "1", "--backend-store-uri", "sqlite:////mlflow/mlflow.db", "--serve-artifacts", "--artifacts-destination", "/mlflow/artifacts"]
     ports:
-      - "127.0.0.1:5000:5000"
+      - "127.0.0.1:${NVDA_MLFLOW_PORT:-5000}:5000"
     volumes:
       - mlflow_data:/mlflow
     healthcheck:
@@ -51,7 +57,7 @@ services:
       - ./monitoring/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
       - prometheus_data:/prometheus
     ports:
-      - "127.0.0.1:9090:9090"
+      - "127.0.0.1:${NVDA_PROMETHEUS_PORT:-9090}:9090"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
       interval: 10s
@@ -67,7 +73,7 @@ services:
       - ./monitoring/alertmanager:/etc/nvda:ro
       - alertmanager_data:/alertmanager
     ports:
-      - "127.0.0.1:9093:9093"
+      - "127.0.0.1:${NVDA_ALERTMANAGER_PORT:-9093}:9093"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
       interval: 10s
@@ -88,7 +94,7 @@ services:
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${NVDA_GRAFANA_PORT:-3000}:3000"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
       interval: 10s

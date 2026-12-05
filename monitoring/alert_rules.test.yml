@@ -5,7 +5,7 @@ tests:
   - interval: 15s
     input_series:
       - series: 'nvda_feature_psi{feature="rsi_14",instance="api:8000"}'
-        values: '1.30+0x10'
+        values: '1.60+0x10'
       - series: 'nvda_rolling_brier{instance="api:8000"}'
         values: '0.30+0x10'
       - series: 'nvda_model_available{instance="api:8000"}'
@@ -21,7 +21,7 @@ tests:
               family: psi
             exp_annotations:
               summary: Feature PSI exceeds critical threshold
-              value: '1.3'
+              value: '1.6'
       - eval_time: 2m
         alertname: NvdaBrierCritical
         exp_alerts:
@@ -45,9 +45,11 @@ tests:
   - interval: 15s
     input_series:
       - series: 'nvda_feature_psi{feature="ret_1d",instance="api:8000"}'
-        values: '0.90+0x10'
+        values: '1.20+0x10'
       - series: 'nvda_rolling_brier{instance="api:8000"}'
-        values: '0.25+0x10'
+        values: '0.29+0x10'
+      - series: 'nvda_drift_detected{instance="api:8000"}'
+        values: '1+0x10'
       - series: 'up{job="ml-api",instance="api:8000"}'
         values: '0+0x10'
     alert_rule_test:
@@ -61,19 +63,19 @@ tests:
               family: psi
             exp_annotations:
               summary: Feature PSI exceeds warning threshold
-              value: '0.9'
+              value: '1.2'
       - eval_time: 2m
         alertname: NvdaPsiCritical
       - eval_time: 2m
-        alertname: NvdaBrierWarning
+        alertname: NvdaDriftDetected
         exp_alerts:
           - exp_labels:
               instance: api:8000
               severity: warning
-              family: brier
+              family: drift
             exp_annotations:
-              summary: Rolling Brier exceeds warning threshold
-              value: '0.25'
+              summary: Agent detected actionable drift and requested retraining
+              value: '1'
       - eval_time: 2m
         alertname: NvdaBrierCritical
       - eval_time: 2m

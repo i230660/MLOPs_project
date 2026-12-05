@@ -33,7 +33,7 @@ def handle_retraining(decision, rows, state, root, policy, spec=DEFAULT_SPEC):
         return log({**out, "outcome": "skipped", "reason": "INSUFFICIENT_LABELS"})
     last = state.get("last_attempt_labelled_through")
     new = len(y) if last is None else sum(d > last for d in dates)
-    if last is not None and new < policy.retrain_cooldown and not decision["severe"]:
+    if last is not None and new < policy.retrain_cooldown and not (decision["severe"] or decision.get("new_alert")):
         return log({**out, "outcome": "skipped", "reason": "COOLDOWN", "new_matured": new})
 
     state["last_attempt_labelled_through"] = dates[-1]

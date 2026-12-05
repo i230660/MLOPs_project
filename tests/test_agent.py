@@ -138,7 +138,7 @@ def test_severe_psi_abstains_and_triggers_retraining(tmp_path):
 def test_severe_brier_abstains_and_triggers_retraining(records, incumbent):
     decision, _ = decide(records, incumbent, history(rows_of(records), incumbent, 0.4), POLICY)
     assert decision["reason_code"] == "DRIFT_UNSAFE"
-    assert decision["triggers"] == ["BRIER_SEVERE", "BRIER_RETRAIN", "BRIER_EXCESS"]
+    assert decision["triggers"] == ["BRIER_SEVERE", "BRIER_SKILL", "BRIER_EXCESS"]
     assert decision["brier"]["value"] == pytest.approx(0.36)
 
 
@@ -149,10 +149,19 @@ def test_psi_retrain_still_predicts(records, incumbent):
     assert decision["retrain"] and not decision["severe"]
 
 
-def test_brier_retrain_still_predicts(records, incumbent):
+def test_no_skill_model_at_coin_flip_brier_does_not_trigger(records, incumbent):
+    # Brier 0.25 is what the base-rate forecast scores too: noise, not drift.
     decision, _ = decide(records, incumbent, history(rows_of(records), incumbent, 0.5), POLICY)
-    assert decision["status"] == "PREDICTED"
-    assert decision["triggers"] == ["BRIER_RETRAIN"]  # 0.25 - 0.24 reference is below 0.05
+    assert decision["status"] == "PREDICTED" and decision["triggers"] == []
+    assert decision["brier"]["value"] == pytest.approx(0.25) and not decision["brier"]["skill_exceeded"]
+
+
+def test_brier_skill_loss_still_predicts(records, incumbent):
+    decision, _ = decide(records, incumbent, history(rows_of(records), incumbent, 0.47), POLICY)
+    brier = decision["brier"]
+    assert decision["status"] == "PREDICTED" and decision["triggers"] == ["BRIER_SKILL"]
+    assert brier["value"] == pytest.approx(0.2809) and brier["skill_gap"] > brier["skill_limit"] > 0
+    assert brier["baseline"] < brier["value"] and brier["status"] == "degraded"
 
 
 def test_brier_excess_over_reference_triggers_retraining(tmp_path, records):
@@ -160,7 +169,7 @@ def test_brier_excess_over_reference_triggers_retraining(tmp_path, records):
     incumbent = install(tmp_path, rows, Constant(0.6), validation_brier=0.15)
     decision, _ = decide(records, incumbent, history(rows, incumbent, 0.55), POLICY)
     assert decision["status"] == "PREDICTED" and decision["triggers"] == ["BRIER_EXCESS"]
-    assert decision["brier"]["status"] == "warning"
+    assert decision["brier"]["status"] == "degraded"
 
 
 def test_healthy_snapshot_predicts_with_incumbent(records, incumbent, caplog):

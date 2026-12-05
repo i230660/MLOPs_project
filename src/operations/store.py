@@ -138,11 +138,16 @@ class Store:
                 AND event_id IS NOT ? AND (attempted>0 OR sending=1) AND receipt IS NULL AND terminal=0
                 ORDER BY rowid""", (session, roll, current_event)).fetchall()
 
+    def last_event(self, session, roll, action, exclude_outcome=None):
+        with self.connect() as conn:
+            row = conn.execute("""SELECT payload FROM agent_events WHERE session_id=? AND roll_no=?
+                AND json_extract(payload, '$.action')=? AND json_extract(payload, '$.outcome') IS NOT ?
+                ORDER BY rowid DESC LIMIT 1""", (session, roll, action, exclude_outcome)).fetchone()
+        return json.loads(row["payload"]) if row else None
+
     def blocked_retrain(self, session, roll):
-        for entry in self.events(session, roll, limit=100):
-            if entry["action"] == "RETRAIN_REQUESTED":
-                return entry if entry["outcome"] == "BLOCKED" else None
-        return None
+        entry = self.last_event(session, roll, "RETRAIN_REQUESTED")
+        return entry if entry and entry["outcome"] == "BLOCKED" else None
 
     def settle(self, session, roll, closes):
         with self.connect() as conn:
