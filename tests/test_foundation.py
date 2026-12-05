@@ -5,7 +5,8 @@ from src.api import app
 from src.settings import Settings
 
 
-def test_offline_startup(monkeypatch):
+def test_offline_startup(monkeypatch, tmp_path):
+    monkeypatch.setenv("EVIDENCE_PATH", str(tmp_path))
     monkeypatch.setenv("DATA_MODE", "offline")
     monkeypatch.setenv("ROLL_NO", "00123")
     with TestClient(app) as client:

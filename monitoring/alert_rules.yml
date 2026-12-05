@@ -1,0 +1,66 @@
+groups:
+  - name: nvda-operations
+    rules:
+      - alert: NvdaPsiWarning
+        expr: 'nvda_feature_psi >= 0.20'
+        for: 2m
+        labels:
+          severity: warning
+          family: psi
+        annotations:
+          summary: "Feature PSI exceeds warning threshold"
+          value: '{{ $value }}'
+      - alert: NvdaPsiCritical
+        expr: 'nvda_feature_psi >= 0.30'
+        for: 2m
+        labels:
+          severity: critical
+          family: psi
+        annotations:
+          summary: "Feature PSI exceeds critical threshold"
+          value: '{{ $value }}'
+      - alert: NvdaBrierWarning
+        expr: 'nvda_rolling_brier >= 0.25'
+        for: 2m
+        labels:
+          severity: warning
+          family: brier
+        annotations:
+          summary: "Rolling Brier exceeds warning threshold"
+          value: '{{ $value }}'
+      - alert: NvdaBrierCritical
+        expr: 'nvda_rolling_brier >= 0.30'
+        for: 2m
+        labels:
+          severity: critical
+          family: brier
+        annotations:
+          summary: "Rolling Brier exceeds critical threshold"
+          value: '{{ $value }}'
+      - alert: NvdaRetrainFailed
+        expr: 'increase(nvda_model_retrains_total{outcome="failed"}[10m]) > 0'
+        for: 0m
+        labels:
+          severity: warning
+          family: retrain
+        annotations:
+          summary: "Retraining failed"
+          value: '{{ $value }}'
+      - alert: NvdaApiUnavailable
+        expr: 'up{job="ml-api"} == 0 or absent(up{job="ml-api"})'
+        for: 1m
+        labels:
+          severity: critical
+          family: api
+        annotations:
+          summary: "Prometheus cannot scrape the FastAPI application"
+          value: '{{ $value }}'
+      - alert: NvdaModelUnavailable
+        expr: 'nvda_model_available == 0'
+        for: 2m
+        labels:
+          severity: warning
+          family: model
+        annotations:
+          summary: "No valid serving model artifact is available"
+          value: '{{ $value }}'

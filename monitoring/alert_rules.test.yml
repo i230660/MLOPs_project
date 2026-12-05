@@ -1,0 +1,44 @@
+rule_files:
+  - alert_rules.yml
+evaluation_interval: 15s
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'nvda_feature_psi{feature="rsi_14",instance="api:8000"}'
+        values: '0.30+0x10'
+      - series: 'nvda_rolling_brier{instance="api:8000"}'
+        values: '0.30+0x10'
+      - series: 'nvda_model_available{instance="api:8000"}'
+        values: '0+0x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: NvdaPsiCritical
+        exp_alerts:
+          - exp_labels:
+              feature: rsi_14
+              instance: api:8000
+              severity: critical
+              family: psi
+            exp_annotations:
+              summary: Feature PSI exceeds critical threshold
+              value: '0.3'
+      - eval_time: 2m
+        alertname: NvdaBrierCritical
+        exp_alerts:
+          - exp_labels:
+              instance: api:8000
+              severity: critical
+              family: brier
+            exp_annotations:
+              summary: Rolling Brier exceeds critical threshold
+              value: '0.3'
+      - eval_time: 2m
+        alertname: NvdaModelUnavailable
+        exp_alerts:
+          - exp_labels:
+              instance: api:8000
+              severity: warning
+              family: model
+            exp_annotations:
+              summary: No valid serving model artifact is available
+              value: '0'

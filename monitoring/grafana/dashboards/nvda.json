@@ -1,0 +1,341 @@
+{
+  "uid": "nvda-operations",
+  "title": "NVDA Operations",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "15s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "API health",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "up{job=\"ml-api\"}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "API requests",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (route,status) (rate(nvda_api_requests_total[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "API p95 latency",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(nvda_api_request_latency_seconds_bucket[5m])))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Prediction activity",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (status) (increase(nvda_predictions_total[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Directions and abstentions",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (direction) (increase(nvda_prediction_directions_total[5m]))",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (reason) (increase(nvda_abstentions_total[5m]))",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Mean probability UP",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum(rate(nvda_prediction_probability_up_sum[5m])) / sum(rate(nvda_prediction_probability_up_count[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Feature PSI",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "nvda_feature_psi",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Rolling Brier",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "nvda_rolling_brier",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Retraining attempts and results",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "increase(nvda_retraining_attempts_total[5m])",
+          "refId": "A"
+        },
+        {
+          "expr": "sum by (outcome) (increase(nvda_model_retrains_total[5m]))",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Promotion and rejection",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "sum by (decision) (increase(nvda_candidate_decisions_total[5m]))",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Model availability",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "nvda_model_available",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Serving model version",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "options": {
+        "textMode": "name"
+      },
+      "targets": [
+        {
+          "expr": "nvda_model_info",
+          "refId": "A",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{version}}"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Data quality failures",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "increase(nvda_data_validation_failures_total[5m])",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Submission failures",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "increase(nvda_submission_failures_total[5m])",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "Event p95 latency",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "nvda-prometheus"
+      },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(nvda_prediction_latency_seconds_bucket[5m])))",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}

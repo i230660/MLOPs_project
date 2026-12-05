@@ -1,0 +1,18 @@
+stages:
+  features:
+    cmd: python -m src.data.features dataset/all_stocks_5yr.csv dataset/nvda_features.csv --symbol NVDA
+    deps:
+      - dataset/all_stocks_5yr.csv
+      - src/data/ingestion.py
+      - src/data/features.py
+    outs:
+      - dataset/nvda_features.csv
+  train:
+    cmd: python -m src.ml.training dataset/nvda_features.csv reports/training.json
+    deps:
+      - dataset/nvda_features.csv
+      - src/data/features.py
+      - src/ml/training.py
+    metrics:
+      - reports/training.json:
+          cache: false

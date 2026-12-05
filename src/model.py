@@ -1,25 +1,20 @@
-import csv
 import hashlib
 import json
-import math
 import os
 import pickle
 import tempfile
-from datetime import date
-from decimal import Decimal, InvalidOperation
-from pathlib import Path
 
 import mlflow
-import numpy as np
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score_loss
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+# Keep existing imports from src.model available to callers.
+from src.data.features import features, labeled
+from src.data.ingestion import iso_date, read_csv, validate
+from src.ml.evaluation import evaluate_candidate
 from src.policy import (
     DRIFT_THRESHOLD,
-    MAXIMUM_BASELINE_EXCESS,
-    MAXIMUM_INCUMBENT_EXCESS,
     MIN_TRAIN,
     WINDOW,
 )
@@ -32,76 +27,6 @@ def canonical(value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
-
-
-def iso_date(value):
-    if date.fromisoformat(value).isoformat() != value:
-        raise ValueError("Expected YYYY-MM-DD")
-    return value
-
-
-def validate(bars, as_of=None):
-    if not isinstance(bars, list) or not bars:
-        raise ValueError("Expected a nonempty bar array")
-    previous = ""
-    for bar in bars:
-        try:
-            day = iso_date(bar["date"])
-            prices = [bar[k] for k in ("open", "high", "low", "close")]
-            volume = bar["volume"]
-            if (
-                day <= previous
-                or any(type(p) not in (int, float) or not math.isfinite(p) or p <= 0 for p in prices)
-                or type(volume) is not int or volume < 0
-            ):
-                raise ValueError("Unordered dates, nonpositive prices or invalid volume")
-            opening, high, low, close = prices
-            if not low <= min(opening, close) <= max(opening, close) <= high:
-                raise ValueError("Inconsistent OHLC")
-        except (KeyError, TypeError, OverflowError, ValueError) as exc:
-            raise ValueError(f"Invalid bar after {previous or 'start'}: {exc}") from exc
-        previous = day
-    if as_of is not None and previous != as_of:
-        raise ValueError("Snapshot does not end at as_of")
-    return bars
-
-
-def read_csv(path):
-    with open(path, encoding="utf-8-sig", newline="") as file:
-        rows = csv.DictReader(file)
-        if set(rows.fieldnames or []) != {"date", "open", "high", "low", "close", "volume"}:
-            raise ValueError("Unexpected CSV header")
-        bars = []
-        for row in rows:
-            try:
-                volume = Decimal(row["volume"])
-                if not volume.is_finite() or volume != volume.to_integral_value():
-                    raise ValueError("Volume must be an integer")
-                bars.append({"date": row["date"], "volume": int(volume),
-                             **{key: float(row[key]) for key in ("open", "high", "low", "close")}})
-            except (InvalidOperation, TypeError) as exc:
-                raise ValueError("Invalid CSV number") from exc
-    return validate(bars)
-
-
-def features(bars):
-    close = np.log([row["close"] for row in bars])
-    volume = np.array([math.log1p(row["volume"]) for row in bars])
-    result = []
-    for i in range(10, len(bars)):
-        row = bars[i]
-        returns = np.diff(close[i-10:i+1])
-        result.append([returns[-1], close[i]-close[i-5], returns.std(),
-                       math.log(row["high"])-math.log(row["low"]),
-                       math.log(row["close"])-math.log(row["open"]),
-                       volume[i]-volume[i-10:i].mean()])
-    return np.asarray(result).reshape(-1, 6)
-
-
-def labeled(bars):
-    x = features(bars)
-    y = np.array([int(b["close"] > a["close"]) for a, b in zip(bars[10:], bars[11:])])
-    return x[:-1], y
 
 
 def estimator():
@@ -136,26 +61,7 @@ def train(root, bars, incumbent=None, revision=None):
         raise ValueError("Insufficient labeled training history")
     val_start = bars[10+split]["date"]
     fit = estimator().fit(x[:split], y[:split])
-    probs = fit.predict_proba(x[split:])[:, 1]
-    actual = y[split:]
-    baseline = float(np.clip(y[max(0, split-60):split].mean(), .05, .95))
-    metrics = {"brier": brier_score_loss(actual, probs),
-               "baseline_brier": brier_score_loss(actual, np.full(len(actual), baseline)),
-               "accuracy": accuracy_score(actual, probs > .5)}
-    if len(set(actual)) == 2:
-        metrics["balanced_accuracy"] = balanced_accuracy_score(actual, probs > .5)
-    gate = {
-        "maximum_baseline_excess": MAXIMUM_BASELINE_EXCESS,
-        "maximum_incumbent_excess": MAXIMUM_INCUMBENT_EXCESS,
-    }
-    if incumbent and incumbent[1]["trained_through"] <= val_start:
-        metrics["incumbent_brier"] = brier_score_loss(
-            actual, incumbent[0]["pipeline"].predict_proba(x[split:])[:, 1])
-    passed = (incumbent is None or (
-        metrics["brier"] <= metrics["baseline_brier"] + gate["maximum_baseline_excess"]
-        and metrics["brier"] <= metrics.get("incumbent_brier", 1) + gate["maximum_incumbent_excess"]
-        and (metrics.get("incumbent_brier") is not None or metrics["brier"] <= metrics["baseline_brier"])
-    ))
+    metrics, gate, passed = evaluate_candidate(fit, x, y, split, val_start, incumbent)
     fit.fit(x, y)
     reference = x[-120:]
     data = canonical(bars)

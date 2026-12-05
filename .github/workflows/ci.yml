@@ -1,17 +1,65 @@
-name: Foundation CI
-on: [push, pull_request]
+name: NVDA CI and image delivery
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
-  smoke:
+  verify:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements.txt ruff==0.11.13
+      - run: ruff check --select E9,F63,F7,F82 src tests
       - run: python -m pytest -q
-      - run: docker build -t nvda-foundation .
+      - name: Validate service and monitoring configuration
+        run: |
+          docker compose config --quiet
+          docker compose run --rm --no-deps --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+          docker compose run --rm --no-deps -v "$PWD/monitoring:/rules:ro" --entrypoint /bin/promtool prometheus test rules /rules/alert_rules.test.yml
+          docker compose run --rm --no-deps --entrypoint /bin/amtool alertmanager check-config /etc/nvda/alertmanager.yml
+          docker compose run --rm --no-deps -e SLACK_WEBHOOK_URL=https://example.invalid/test alertmanager --check-config
+      - name: Build and smoke-test the deployment
+        run: |
+          docker compose build api
+          docker compose up -d --wait --wait-timeout 180
+          curl --fail --silent --show-error http://127.0.0.1:8000/health
+          curl --fail --silent --show-error http://127.0.0.1:8000/metrics | grep nvda_model_available
+          curl --fail --silent --show-error http://127.0.0.1:9090/api/v1/rules | grep NvdaPsiCritical
+      - name: Stop deployment
+        if: always()
+        run: docker compose down
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,format=long
+            type=ref,event=tag
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
